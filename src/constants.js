@@ -1,0 +1,46 @@
+"use strict";
+
+const FILE_EXT = ".env.enc.json";
+const MANIFEST_FILE = "vault.json";
+const DEFAULT_VAULT = "vault";
+const VAULT_ENV_VAR = "ENV_PULL_VAULT";
+const CONFIG_PATH_ENV_VAR = "ENV_PULL_CONFIG";
+const CONFIG_DIR = ".vault";
+const CONFIG_FILE = "config.json";
+const SESSIONS_DIR = "sessions";
+const PASS_ENV_ARG = "passphrase-env";
+const TOTP_ENV_ARG = "totp-env";
+
+const PBKDF2_ITERATIONS = 210000;
+const KEY_BYTES = 32;
+const IV_BYTES = 12;
+const SALT_BYTES = 16;
+const DEK_BYTES = 32;
+const TOTP_SECRET_BYTES = 20;
+const TOTP_DIGITS = 6;
+const TOTP_PERIOD_SECONDS = 30;
+const DEFAULT_UNLOCK_TTL_SECONDS = 600;
+const PAYLOAD_VERSION = 2;
+
+module.exports = {
+  FILE_EXT,
+  MANIFEST_FILE,
+  DEFAULT_VAULT,
+  VAULT_ENV_VAR,
+  CONFIG_PATH_ENV_VAR,
+  CONFIG_DIR,
+  CONFIG_FILE,
+  SESSIONS_DIR,
+  PASS_ENV_ARG,
+  TOTP_ENV_ARG,
+  PBKDF2_ITERATIONS,
+  KEY_BYTES,
+  IV_BYTES,
+  SALT_BYTES,
+  DEK_BYTES,
+  TOTP_SECRET_BYTES,
+  TOTP_DIGITS,
+  TOTP_PERIOD_SECONDS,
+  DEFAULT_UNLOCK_TTL_SECONDS,
+  PAYLOAD_VERSION,
+};
