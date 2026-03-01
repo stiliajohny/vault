@@ -20,6 +20,7 @@ const {
 } = require("./app");
 const { filterEntries, formatEntryLine } = require("./entries");
 const { DEFAULT_UNLOCK_TTL_SECONDS } = require("./constants");
+const { getGitRemote } = require("./git-remote");
 
 function getSize() {
   const rows = process.stdout.rows || 24;
@@ -168,7 +169,10 @@ async function runTui(options = {}) {
     }
 
     if (keyName === "escape") {
-      if (state.view === "view-env" || state.view !== "list") {
+      if (state.view === "remote-confirm") {
+        state.view = "remote";
+        state._pendingRemote = null;
+      } else if (state.view === "view-env" || state.view !== "list") {
         state.view = "list";
         state.message = null;
       } else if (state.filter.length > 0) {
@@ -199,6 +203,9 @@ async function runTui(options = {}) {
         break;
       case "remote":
         await handleRemoteFormKey(state, keyName);
+        break;
+      case "remote-confirm":
+        await handleRemoteConfirmKey(state, keyName);
         break;
       default:
         break;
@@ -238,6 +245,7 @@ function renderFooter(state) {
     "confirm-delete": "y Yes  n No  Esc cancel",
     "view-env": "↑↓ scroll  b / Esc back to list",
     remote: "Tab next  Space toggle direction  Enter submit  Esc back",
+    "remote-confirm": "y Confirm  n Cancel",
   };
   const hint = hintsByView[state.view] || "";
   const msg = state.message
@@ -325,6 +333,10 @@ function renderContent(state) {
     writeLine("{bold}Push / Pull remote secrets{/bold}");
     writeLine("");
     const r = state.form.remote;
+    if (r.fromGitOrigin && r.repo) {
+      writeLine("{green-fg}Detected from git origin.{/green-fg}");
+      writeLine("");
+    }
     writeLine((state.formFieldIndex === 0 ? "{cyan-fg}▶{/cyan-fg} " : "  ") + "Provider:     " + r.provider);
     writeLine((state.formFieldIndex === 1 ? "{cyan-fg}▶{/cyan-fg} " : "  ") + "Repo/Project:  " + r.repo);
     writeLine((state.formFieldIndex === 2 ? "{cyan-fg}▶{/cyan-fg} " : "  ") + "Entry name:   " + r.entryName);
@@ -333,6 +345,16 @@ function renderContent(state) {
     writeLine("");
     writeLine("{gray-fg}Push = vault → GitHub/GitLab. Pull = GitLab → vault (backup by default).{/gray-fg}");
     const pad = Math.max(0, (rows || 24) - 11 - line);
+    for (let i = 0; i < pad; i++) writeLine();
+  } else if (state.view === "remote-confirm") {
+    writeLine("{bold}Confirm push to origin{/bold}");
+    writeLine("");
+    const pending = state._pendingRemote;
+    const repoStr = pending ? `${pending.provider} ${pending.repo}` : "?";
+    writeLine("  Push secrets to {cyan-fg}" + repoStr + "{/cyan-fg}");
+    writeLine("");
+    writeLine("  {green-fg}y{/green-fg} Confirm   {red-fg}n{/red-fg} Cancel");
+    const pad = Math.max(0, (rows || 24) - 8 - line);
     for (let i = 0; i < pad; i++) writeLine();
   } else if (state.view === "view-env") {
     writeLine("{bold}Env content{/bold} — {cyan-fg}" + (state.viewEnvName || "?") + "{/cyan-fg}");
@@ -482,12 +504,26 @@ async function handleListKey(state, key) {
     const selectedEntry = filtered.length > 0 && filtered[state.selectedIndex]
       ? filtered[state.selectedIndex]
       : null;
+    let provider = "github";
+    let repo = "";
+    let fromGitOrigin = false;
+    try {
+      const remote = await getGitRemote(process.cwd());
+      if (remote) {
+        provider = remote.provider;
+        repo = remote.repo;
+        fromGitOrigin = true;
+      }
+    } catch {
+      // leave provider/repo empty
+    }
     state.form.remote = {
-      provider: "github",
-      repo: "",
+      provider,
+      repo,
       entryName: selectedEntry ? selectedEntry.name : "",
       direction: "push",
       tokenEnv: "",
+      fromGitOrigin,
     };
     state.view = "remote";
     state.formFieldIndex = 0;
@@ -704,7 +740,7 @@ async function handleRemoteFormKey(state, key) {
 }
 
 async function submitRemote(state) {
-  const { provider, repo, entryName, direction, tokenEnv } = state.form.remote;
+  const { provider, repo, entryName, direction, tokenEnv, fromGitOrigin } = state.form.remote;
   if (!repo.trim()) {
     state.message = "Repo/Project required.";
     state.messageType = "error";
@@ -723,25 +759,59 @@ async function submitRemote(state) {
     silent: true,
   };
   if (tokenEnv.trim()) opts["token-env"] = tokenEnv.trim();
+  if (direction === "push" && fromGitOrigin) {
+    state._pendingRemote = opts;
+    state.view = "remote-confirm";
+    return;
+  }
   try {
-    if (direction === "push") {
-      await pushSecretsCommand(opts);
-      state.message = `Pushed secrets to ${provider} ${repo.trim()}.`;
-    } else {
-      if (provider !== "gitlab") {
-        state.message = "Pull is only supported for GitLab.";
-        state.messageType = "error";
-        return;
-      }
-      await pullSecretsCommand(opts);
-      state.message = `Pulled variables from GitLab into vault.`;
-    }
-    state.messageType = "success";
-    state.view = "list";
-    await refreshData(state);
+    await runRemoteSync(state, opts, direction, provider, repo.trim());
   } catch (err) {
     state.message = err.message || "Remote sync failed";
     state.messageType = "error";
+  }
+}
+
+async function runRemoteSync(state, opts, direction, provider, repoTrimmed) {
+  if (direction === "push") {
+    await pushSecretsCommand(opts);
+    state.message = `Pushed secrets to ${provider} ${repoTrimmed}.`;
+  } else {
+    if (provider !== "gitlab") {
+      state.message = "Pull is only supported for GitLab.";
+      state.messageType = "error";
+      return;
+    }
+    await pullSecretsCommand(opts);
+    state.message = `Pulled variables from GitLab into vault.`;
+  }
+  state.messageType = "success";
+  state.view = "list";
+  state._pendingRemote = null;
+  await refreshData(state);
+}
+
+async function handleRemoteConfirmKey(state, key) {
+  if (key === "y" || key === "Y") {
+    const opts = state._pendingRemote;
+    if (!opts) {
+      state.view = "list";
+      return;
+    }
+    const { provider, repo } = state.form.remote;
+    try {
+      await runRemoteSync(state, opts, "push", provider, repo.trim());
+    } catch (err) {
+      state.message = err.message || "Push failed";
+      state.messageType = "error";
+      state.view = "list";
+      state._pendingRemote = null;
+    }
+    return;
+  }
+  if (key === "n" || key === "N" || key === "escape") {
+    state._pendingRemote = null;
+    state.view = "remote";
   }
 }
 

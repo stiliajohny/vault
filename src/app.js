@@ -44,6 +44,7 @@ const {
 const { generateTotpSecret, isValidTotpCode, verifyTotpCode, base32Decode } = require("./totp");
 const { parseEnvContent, serializeEnv } = require("./env-parser");
 const { backupBeforePush, backupBeforePull } = require("./backup");
+const { getGitRemote } = require("./git-remote");
 
 /** Prevent path traversal: resolve under baseDir so load/save cannot read/write outside base. */
 function resolvePathUnderBase(baseDir, requestedPath) {
@@ -505,15 +506,38 @@ async function showConfigCommand() {
 /**
  * Push vault entry env key/values to GitHub Actions secrets or GitLab CI variables.
  * Backs up the entry by default before push.
+ * If --repo is omitted and cwd is inside a git repo with origin, uses that remote after user confirmation.
  */
 async function pushSecretsCommand(options) {
-  const provider = (options.provider || "").toLowerCase();
+  let provider = (options.provider || "").toLowerCase();
+  let repo = options.repo;
+
+  if (!repo || typeof repo !== "string") {
+    const remote = await getGitRemote(process.cwd());
+    if (remote) {
+      const confirm = await promptLine(
+        `Push to origin? ${remote.repo} (${remote.provider}). Confirm? [y/N]: `
+      );
+      if (confirm.toLowerCase() !== "y" && confirm.toLowerCase() !== "yes") {
+        throw new Error("push-secrets requires --repo (e.g. owner/repo or project-id) or confirm origin.");
+      }
+      provider = remote.provider;
+      repo = remote.repo;
+    } else {
+      throw new Error("push-secrets requires --repo (e.g. owner/repo or project-id). Not in a git repo with origin.");
+    }
+  }
   if (provider !== "github" && provider !== "gitlab") {
     throw new Error("push-secrets requires --provider github|gitlab");
   }
-  const repo = options.repo;
-  if (!repo || typeof repo !== "string") {
-    throw new Error("push-secrets requires --repo (e.g. owner/repo or project-id)");
+
+  // Check token first so the user knows upfront if they can continue.
+  if (provider === "github") {
+    const github = require("./remote-github");
+    github.resolveToken(options);
+  } else {
+    const gitlab = require("./remote-gitlab");
+    gitlab.resolveToken(options);
   }
 
   const vaultDir = resolveVaultDir(options.vault);
@@ -743,7 +767,7 @@ function printHelp() {
       "  vault status [--vault <dir>]",
       "  vault set-vault --vault <dir> [--ttl <seconds>]",
       "  vault show-config",
-      "  vault push-secrets --provider github|gitlab --repo <owner/repo|project-id> [--name <entry>] [--no-backup] [--token-env <ENV_VAR>]",
+      "  vault push-secrets [--provider github|gitlab] [--repo <owner/repo|project-id>] [--name <entry>] [--no-backup] [--token-env <ENV_VAR>]",
       "  vault pull-secrets --provider gitlab --repo <project-id> [--name <entry>] [--no-backup] [--token-env <ENV_VAR>]",
       "  vault tui [--vault <dir>]",
       "",
@@ -754,8 +778,13 @@ function printHelp() {
       "  --remove deletes plaintext source after successful encryption",
       "  --ttl controls unlock session duration in seconds (default 600)",
       "  --passphrase-env and --totp-env read secrets from environment variables (prefer over argv)",
-      "  push-secrets: sync vault entry KEY=value to GitHub Actions secrets or GitLab CI variables. Backup by default (--no-backup to skip).",
-      "  pull-secrets: GitLab only (GitHub does not expose values). Backup by default. Token via GITHUB_TOKEN/GITLAB_TOKEN or --token-env.",
+      "Push to remote (GitHub Actions / GitLab CI):",
+      "  From a git repo:  cd into the repo, run vault push-secrets (no --repo).",
+      "  Vault will detect origin and ask: 'Push to origin? owner/repo (github). Confirm? [y/N]'.",
+      "  With explicit repo: vault push-secrets --provider github --repo owner/repo [--name <entry>]",
+      "  Token: set GITHUB_TOKEN or GITLAB_TOKEN, or use --token-env <ENV_VAR>. Backup by default; use --no-backup to skip.",
+      "",
+      "  pull-secrets: GitLab only (GitHub does not expose values). Backup by default.",
       `  Session files are stored in ${resolveSessionsDir()}`,
     ].join("\n")
   );
