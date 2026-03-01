@@ -31,6 +31,7 @@ function vaultManifestExists(vaultDir) {
 
 async function readEntries(vaultDir) {
   await fsp.mkdir(vaultDir, { recursive: true });
+  const vaultReal = await fsp.realpath(path.resolve(vaultDir));
   const files = await fsp.readdir(vaultDir);
   const entries = [];
 
@@ -40,6 +41,17 @@ async function readEntries(vaultDir) {
     }
 
     const fullPath = path.join(vaultDir, fileName);
+    let resolvedPath;
+    try {
+      resolvedPath = await fsp.realpath(fullPath);
+    } catch {
+      continue; // e.g. broken symlink
+    }
+    // Ignore symlinks that point outside vault to avoid reading arbitrary files.
+    if (resolvedPath !== vaultReal && !resolvedPath.startsWith(vaultReal + path.sep)) {
+      continue;
+    }
+
     const raw = await fsp.readFile(fullPath, "utf8");
     const payload = JSON.parse(raw);
     const fallbackName = fileName.slice(0, -FILE_EXT.length);
