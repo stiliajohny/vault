@@ -29,7 +29,7 @@ function parseEnvContent(content) {
       value = value.slice(1, -1).replace(/\\'/g, "'");
     }
 
-    if (!env.hasOwnProperty(key)) {
+    if (!Object.hasOwn(env, key)) {
       keys.push(key);
     }
     env[key] = value;
@@ -47,7 +47,7 @@ function parseEnvContent(content) {
 function serializeEnv(env, keyOrder) {
   const keys = Array.isArray(keyOrder) && keyOrder.length > 0
     ? keyOrder
-    : Object.keys(env).filter((k) => env.hasOwnProperty(k)).sort();
+    : Object.keys(env).filter((k) => Object.hasOwn(env, k)).sort();
   const lines = keys.map((key) => {
     const value = env[key];
     if (value == null) return `${key}=`;
