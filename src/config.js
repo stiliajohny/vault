@@ -10,6 +10,7 @@ const {
   SESSIONS_DIR,
   DEFAULT_VAULT,
   VAULT_ENV_VAR,
+  MANIFEST_FILE,
 } = require("./constants");
 
 function resolveConfigPath() {
@@ -58,11 +59,23 @@ function readConfigSync() {
   }
 }
 
+/**
+ * Resolves the vault directory. When no vault is explicitly set (flag, env, or config),
+ * if the current working directory already contains a vault manifest (vault.json),
+ * that directory is used so that running from inside the vault folder works.
+ */
 function resolveVaultDir(vaultArg) {
   const config = readConfigSync();
   const configured =
     vaultArg || process.env[VAULT_ENV_VAR] || config.defaultVault || DEFAULT_VAULT;
-  return path.resolve(process.cwd(), configured);
+  const resolved = path.resolve(process.cwd(), configured);
+  if (!vaultArg && !process.env[VAULT_ENV_VAR] && !config.defaultVault) {
+    const manifestInCwd = path.join(process.cwd(), MANIFEST_FILE);
+    if (fs.existsSync(manifestInCwd)) {
+      return path.resolve(process.cwd());
+    }
+  }
+  return resolved;
 }
 
 module.exports = {
