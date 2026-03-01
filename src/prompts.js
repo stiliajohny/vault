@@ -59,7 +59,8 @@ function promptSecret(question) {
         return;
       }
       if (rl.stdoutMuted) {
-        rl.output.write("*");
+        const isNewline = /^[\r\n]+$/.test(output);
+        rl.output.write(isNewline ? output : "*");
       } else {
         rl.output.write(output);
       }
@@ -69,7 +70,7 @@ function promptSecret(question) {
       rl.history = rl.history.slice(1);
       rl.close();
       process.stdout.write("\n");
-      resolve(answer);
+      resolve(answer.trim());
     });
   });
 }
