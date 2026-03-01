@@ -10,8 +10,16 @@ function parseArgs(args) {
     }
 
     const key = arg.slice(2);
-    if (key === "remove" || key === "force") {
+    if (key === "remove" || key === "force" || key === "no-totp" || key === "no-backup") {
       parsed[key] = true;
+      continue;
+    }
+    // Avoid secrets in argv (visible in process list); consume but do not store.
+    if (key === "passphrase" || key === "totp-code") {
+      const value = args[i + 1];
+      if (value && !value.startsWith("--")) {
+        i += 1;
+      }
       continue;
     }
 

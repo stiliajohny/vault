@@ -35,7 +35,24 @@ vault lock
 vault status
 vault set-vault --vault <dir> [--ttl <seconds>]
 vault show-config
+vault tui [--vault <dir>]
 ```
+
+## TUI
+
+Run `vault tui` for an interactive terminal UI:
+
+- **Entry list**: Arrow keys or j/k to move, type to filter by name/file/dir.
+- **L** Load selected entry into current directory (prompts for unlock if vault is locked).
+- **D** Delete selected entry (confirm with y/n).
+- **S** Save a file into the vault (form: path, entry name, remove source, use TOTP yes/no).
+- **U** Unlock vault (passphrase; TOTP only if the vault was created with TOTP).
+- **K** Lock vault.
+- **C** View/edit config (default vault path, unlock TTL).
+- **P** Push/Pull remote: sync vault entry to GitHub Actions secrets or GitLab CI variables (form: provider, repo, entry name, direction, optional token env). Backup is created by default.
+- **/** Start filter; **Esc** back or clear filter; **q** quit.
+
+Requires a TTY. Uses only Node built-ins (no extra dependencies).
 
 ## Typical Flow
 
@@ -45,10 +62,11 @@ vault show-config
 vault set-vault --vault ~/Documents/mac-provision/vault --ttl 600
 ```
 
-2. Save a file (first save initializes passphrase + TOTP):
+2. Save a file (first save initializes passphrase; add `--no-totp` to skip TOTP):
 
 ```bash
 vault save /path/to/repo/.env --remove
+vault save /path/to/repo/.env --remove --no-totp   # passphrase only
 ```
 
 3. Restore when needed:
@@ -56,6 +74,33 @@ vault save /path/to/repo/.env --remove
 ```bash
 vault load
 ```
+
+## Push / Pull remote (GitHub Actions & GitLab CI)
+
+Sync vault entry key/value pairs to **GitHub Actions repository secrets** or **GitLab CI/CD variables**. Backups are created by default before each push or pull; use `--no-backup` to skip.
+
+**Push** (vault → remote):
+
+```bash
+export GITHUB_TOKEN='...'   # or GITLAB_TOKEN for GitLab
+vault push-secrets --provider github --repo owner/repo --name my-env
+vault push-secrets --provider gitlab --repo 12345 --name my-env --no-backup
+```
+
+**Pull** (GitLab only; GitHub does not expose secret values via API):
+
+```bash
+export GITLAB_TOKEN='...'
+vault pull-secrets --provider gitlab --repo group%2Fproject --name gitlab-env
+```
+
+Token can be overridden with `--token-env VAR`. GitLab base URL defaults to `https://gitlab.com`; set `GITLAB_URL` or `--gitlab-url` for self-hosted.
+
+### Backups
+
+- **Before push**: a copy of the vault entry (encrypted) is written under `vault/backups/push/<timestamp>/`.
+- **Before pull**: if an existing vault entry would be overwritten, it is copied to `vault/backups/pull/<timestamp>/`; otherwise a key-list snapshot is saved as `remote-snapshot.json`.
+- Backups are stored inside the vault directory. Prune old backups manually if needed. Do not commit backups that contain the only copy of critical data without a separate retention policy.
 
 ## Non-interactive Use
 
@@ -71,7 +116,8 @@ vault save /path/to/repo/.env my-api --remove
 
 - Encrypted vault files are suitable for committing to git.
 - Do not commit plaintext secret files.
-- Treat `~/.vault/sessions/` as sensitive local cache.
+- Session files contain the DEK and are protected by file permissions; protect the config/session directory like the vault.
+- The vault assumes the vault directory is trusted (no integrity signing).
 - See [`SECURITY.md`](SECURITY.md) for threat model and operational guidance.
 
 ## Project Structure
@@ -83,6 +129,7 @@ vault save /path/to/repo/.env my-api --remove
 - Storage/session: `src/storage.js`
 - Config paths: `src/config.js`
 - Prompt handling: `src/prompts.js`
+- TUI: `src/tui.js`
 - Tests: `test/`
 
 Architecture details: [`docs/architecture.md`](docs/architecture.md)
