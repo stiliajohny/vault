@@ -2,7 +2,7 @@
   "name": "vault-vscode",
   "displayName": "Vault",
   "description": "Browse vault entries and workspace .env files using @vault/core",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "publisher": "vault",
   "license": "MIT",
   "keywords": [
@@ -39,8 +39,17 @@
         }
       }
     },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "vault",
+          "title": "Vault",
+          "icon": "media/vault-icon.svg"
+        }
+      ]
+    },
     "views": {
-      "explorer": [
+      "vault": [
         {
           "id": "vaultEntries",
           "name": "Vault",

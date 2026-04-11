@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 - 2026-04-11
+
+### Changed
+
+- VS Code: move Vault tree from Explorer footer to a dedicated **Activity Bar** container with a lock icon so the panel is easy to find.
+
 ## 0.2.0 - 2026-04-11
 
 ### Added

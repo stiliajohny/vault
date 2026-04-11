@@ -2,6 +2,10 @@
 
 Browse vault status and entries, run unlock/lock/load/save flows, and list workspace `.env` files. Uses the shared `@vault/core` library (bundled into the extension; no separate CLI install required).
 
+## Where is the panel?
+
+After install, click the **Vault** icon in the **left Activity Bar** (same strip as Explorer, Search, Source Control). The tree opens in the side panel. You need a **folder/workspace open** for paths and `vault.path` to resolve sensibly.
+
 ## Install from a VSIX
 
 The standard format Visual Studio Code accepts is a **`.vsix`** file produced by [`@vscode/vsce`](https://github.com/microsoft/vscode-vsce).
@@ -17,7 +21,7 @@ This runs `vsce package` with bundled dependencies only and writes `packages/vsc
 
 Install in VS Code:
 
-- **CLI:** `code --install-extension packages/vscode-extension/vault-vscode-0.2.0.vsix` (adjust version in the filename), or  
+- **CLI:** `code --install-extension packages/vscode-extension/vault-vscode-0.2.1.vsix` (adjust version in the filename), or  
 - **UI:** Extensions view → `…` → **Install from VSIX…**
 
 ## Settings
