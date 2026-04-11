@@ -70,7 +70,22 @@ Requires a TTY.
 
 ## VS Code extension
 
-The `vault-vscode` workspace package contributes a **Vault** Explorer view (vault status/entries and workspace `**/.env` discovery), plus commands such as unlock, lock, status, load entry, save active file, and delete entry. Build the bundled host file with `npm run build -w vault-vscode`. Install a VSIX with `vsce package` from `packages/vscode-extension` when you are ready to distribute.
+The `vault-vscode` workspace package contributes a **Vault** Explorer view (vault status/entries and workspace `**/.env` discovery), plus commands such as unlock, lock, status, load entry, save active file, and delete entry.
+
+VS Code installs extensions from a **`.vsix`** archive (ZIP with `extension.vsixmanifest`, `extension/package.json`, and your `main` bundle). This repo builds that format with **`@vscode/vsce`**:
+
+```bash
+npm install
+npm run package:ext
+```
+
+This writes `packages/vscode-extension/vault-vscode-<version>.vsix`. Install it with **Install from VSIX…** in the Extensions view, or:
+
+```bash
+code --install-extension packages/vscode-extension/vault-vscode-0.2.0.vsix
+```
+
+(Adjust the filename to match the version in `packages/vscode-extension/package.json`.)
 
 ## Typical Flow
 
@@ -145,6 +160,7 @@ npm install
 npm run lint --workspaces --if-present
 npm test
 npm run build -w vault-vscode
+npm run package:ext
 ```
 
 Architecture details: [`docs/architecture.md`](docs/architecture.md)

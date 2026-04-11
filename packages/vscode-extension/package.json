@@ -4,6 +4,13 @@
   "description": "Browse vault entries and workspace .env files using @vault/core",
   "version": "0.2.0",
   "publisher": "vault",
+  "license": "MIT",
+  "keywords": [
+    "vault",
+    "env",
+    "secrets",
+    "encryption"
+  ],
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -11,7 +18,14 @@
     "Other"
   ],
   "activationEvents": [
-    "onStartupFinished"
+    "onView:vaultEntries",
+    "onCommand:vault.refresh",
+    "onCommand:vault.unlock",
+    "onCommand:vault.lock",
+    "onCommand:vault.status",
+    "onCommand:vault.loadEntry",
+    "onCommand:vault.saveActiveFile",
+    "onCommand:vault.deleteEntry"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -90,13 +104,13 @@
   "scripts": {
     "build": "esbuild src/extension.js --bundle --platform=node --external:vscode --outfile=dist/extension.js --format=cjs",
     "lint": "node --check src/extension.js",
-    "vscode:prepublish": "npm run build"
-  },
-  "dependencies": {
-    "@vault/core": "*"
+    "vscode:prepublish": "npm run build",
+    "package": "vsce package --no-dependencies --allow-missing-repository"
   },
   "devDependencies": {
     "@types/vscode": "^1.85.0",
+    "@vault/core": "*",
+    "@vscode/vsce": "^3.7.1",
     "esbuild": "^0.24.0"
   }
 }

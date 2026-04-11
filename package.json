@@ -9,7 +9,8 @@
   "scripts": {
     "lint": "npm run lint --workspaces --if-present",
     "test": "node --test test/*.test.js",
-    "build": "npm run build --workspaces --if-present"
+    "build": "npm run build --workspaces --if-present",
+    "package:ext": "npm run package -w vault-vscode"
   },
   "engines": {
     "node": ">=18"

@@ -20,5 +20,5 @@ jobs:
         run: npm run lint --workspaces --if-present
       - name: Test
         run: npm test
-      - name: Build VS Code extension
-        run: npm run build -w vault-vscode
+      - name: Package VS Code extension (.vsix)
+        run: npm run package -w vault-vscode
