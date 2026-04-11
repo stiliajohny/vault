@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 - 2026-04-11
+
+### Added
+
+- VS Code: **Unlock** / **Lock** in the Vault view title bar; **Open** / **Save this .env to vault** on `.env` tree rows (context menu + inline encrypt); click a listed `.env` to open it in the editor. Clearer command titles for encrypt/decrypt wording.
+
 ## 0.2.1 - 2026-04-11
 
 ### Changed

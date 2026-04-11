@@ -2,7 +2,7 @@
   "name": "vault-vscode",
   "displayName": "Vault",
   "description": "Browse vault entries and workspace .env files using @vault/core",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "publisher": "vault",
   "license": "MIT",
   "keywords": [
@@ -25,6 +25,8 @@
     "onCommand:vault.status",
     "onCommand:vault.loadEntry",
     "onCommand:vault.saveActiveFile",
+    "onCommand:vault.saveEnvFileToVault",
+    "onCommand:vault.openEnvFile",
     "onCommand:vault.deleteEntry"
   ],
   "main": "./dist/extension.js",
@@ -65,11 +67,13 @@
       },
       {
         "command": "vault.unlock",
-        "title": "Vault: Unlock"
+        "title": "Vault: Unlock",
+        "icon": "$(unlock)"
       },
       {
         "command": "vault.lock",
-        "title": "Vault: Lock"
+        "title": "Vault: Lock",
+        "icon": "$(lock)"
       },
       {
         "command": "vault.status",
@@ -77,15 +81,26 @@
       },
       {
         "command": "vault.loadEntry",
-        "title": "Vault: Load Entry to Workspace"
+        "title": "Vault: Load entry (decrypt to workspace)",
+        "icon": "$(cloud-download)"
       },
       {
         "command": "vault.saveActiveFile",
-        "title": "Vault: Save Active File to Vault"
+        "title": "Vault: Save active file to vault (encrypt)"
+      },
+      {
+        "command": "vault.saveEnvFileToVault",
+        "title": "Vault: Save this .env to vault (encrypt)",
+        "icon": "$(lock)"
+      },
+      {
+        "command": "vault.openEnvFile",
+        "title": "Vault: Open .env file",
+        "icon": "$(file)"
       },
       {
         "command": "vault.deleteEntry",
-        "title": "Vault: Delete Entry"
+        "title": "Vault: Delete entry"
       }
     ],
     "menus": {
@@ -93,7 +108,17 @@
         {
           "command": "vault.refresh",
           "when": "view == vaultEntries",
-          "group": "navigation"
+          "group": "navigation@3"
+        },
+        {
+          "command": "vault.unlock",
+          "when": "view == vaultEntries",
+          "group": "navigation@1"
+        },
+        {
+          "command": "vault.lock",
+          "when": "view == vaultEntries",
+          "group": "navigation@2"
         }
       ],
       "view/item/context": [
@@ -106,6 +131,21 @@
           "command": "vault.deleteEntry",
           "when": "view == vaultEntries && viewItem =~ /^entry-/",
           "group": "1_modification"
+        },
+        {
+          "command": "vault.saveEnvFileToVault",
+          "when": "view == vaultEntries && viewItem == envfile",
+          "group": "inline"
+        },
+        {
+          "command": "vault.openEnvFile",
+          "when": "view == vaultEntries && viewItem == envfile",
+          "group": "1_open"
+        },
+        {
+          "command": "vault.saveEnvFileToVault",
+          "when": "view == vaultEntries && viewItem == envfile",
+          "group": "2_vault"
         }
       ]
     }

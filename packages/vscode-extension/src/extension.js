@@ -51,6 +51,8 @@ function activate(context) {
     vscode.commands.registerCommand("vault.status", () => showStatus(context, output)),
     vscode.commands.registerCommand("vault.loadEntry", (item) => loadEntry(context, output, item)),
     vscode.commands.registerCommand("vault.saveActiveFile", () => saveActiveFile(context, output)),
+    vscode.commands.registerCommand("vault.saveEnvFileToVault", (item) => saveEnvFileToVault(context, output, item)),
+    vscode.commands.registerCommand("vault.openEnvFile", (item) => openEnvFile(item)),
     vscode.commands.registerCommand("vault.deleteEntry", (item) => deleteEntry(context, output, item))
   );
 
@@ -151,7 +153,7 @@ class VaultTreeProvider {
         new VaultTreeItem(
           `.env: ${rel}`,
           vscode.TreeItemCollapsibleState.None,
-          `envfile-${uri.fsPath}`,
+          "envfile",
           undefined,
           uri
         )
@@ -175,7 +177,44 @@ class VaultTreeItem extends vscode.TreeItem {
     this.contextValue = contextValue;
     this.entryName = entryName;
     this.envUri = envUri;
+    if (envUri) {
+      this.resourceUri = envUri;
+      this.command = {
+        command: "vault.openEnvFile",
+        title: "Open file",
+        arguments: [envUri.fsPath],
+      };
+    }
   }
+}
+
+/**
+ * Open a workspace .env in the editor (tree click or context menu).
+ * @param {VaultTreeItem | string | undefined} itemOrPath
+ * @returns {Promise<void>}
+ */
+async function openEnvFile(itemOrPath) {
+  const uri = resolveEnvUri(itemOrPath);
+  if (!uri) {
+    vscode.window.showWarningMessage("Select a workspace .env file in the Vault tree.");
+    return;
+  }
+  const doc = await vscode.workspace.openTextDocument(uri);
+  await vscode.window.showTextDocument(doc);
+}
+
+/**
+ * @param {VaultTreeItem | string | undefined} itemOrPath
+ * @returns {vscode.Uri | undefined}
+ */
+function resolveEnvUri(itemOrPath) {
+  if (!itemOrPath) {
+    return undefined;
+  }
+  if (typeof itemOrPath === "string") {
+    return vscode.Uri.file(itemOrPath);
+  }
+  return itemOrPath.envUri;
 }
 
 /**
@@ -295,12 +334,37 @@ async function saveActiveFile(context, output) {
     vscode.window.showWarningMessage("Save the file to disk first, then run again.");
     return;
   }
-  const fsPath = editor.document.uri.fsPath;
+  await saveFilePathToVault(context, output, editor.document.uri.fsPath);
+}
+
+/**
+ * Encrypt a workspace file into the vault (from a tree item).
+ * @param {vscode.ExtensionContext} context
+ * @param {vscode.OutputChannel} output
+ * @param {VaultTreeItem | undefined} item
+ * @returns {Promise<void>}
+ */
+async function saveEnvFileToVault(context, output, item) {
+  const uri = item && item.envUri;
+  if (!uri) {
+    vscode.window.showWarningMessage("Right-click a listed .env file, or use Save Active File to Vault.");
+    return;
+  }
+  await saveFilePathToVault(context, output, uri.fsPath);
+}
+
+/**
+ * @param {vscode.ExtensionContext} context
+ * @param {vscode.OutputChannel} output
+ * @param {string} fsPath
+ * @returns {Promise<void>}
+ */
+async function saveFilePathToVault(context, output, fsPath) {
   const vaultDir = resolveVaultDirPath(context);
   const base = path.basename(fsPath).replace(/[^a-zA-Z0-9._-]+/g, "-") || "env";
   const entryName =
     (await vscode.window.showInputBox({
-      prompt: "Entry name in vault",
+      prompt: "Entry name in vault (encrypt)",
       value: base,
     })) || base;
   const ctx = makeCtx(context);
@@ -311,7 +375,7 @@ async function saveActiveFile(context, output) {
       remove: false,
     });
     output.appendLine(`Saved ${entryName} from ${fsPath}`);
-    vscode.window.showInformationMessage(`Saved ${entryName} to vault`);
+    vscode.window.showInformationMessage(`Encrypted and saved as “${entryName}” in vault`);
   } catch (err) {
     output.appendLine(String(err && err.message ? err.message : err));
     vscode.window.showErrorMessage(String(err && err.message ? err.message : err));

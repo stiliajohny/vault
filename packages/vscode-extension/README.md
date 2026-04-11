@@ -1,6 +1,6 @@
 # Vault (VS Code extension)
 
-Browse vault status and entries, run unlock/lock/load/save flows, and list workspace `.env` files. Uses the shared `@vault/core` library (bundled into the extension; no separate CLI install required).
+Browse vault status and entries, run unlock/lock/load/save flows, and list workspace `.env` files. Right‑click or use inline actions on a listed `.env` to **open** it or **save (encrypt) it to the vault**; use vault entries to **load (decrypt) to the workspace**. Uses the shared `@vault/core` library (bundled into the extension; no separate CLI install required).
 
 ## Where is the panel?
 
@@ -21,7 +21,7 @@ This runs `vsce package` with bundled dependencies only and writes `packages/vsc
 
 Install in VS Code:
 
-- **CLI:** `code --install-extension packages/vscode-extension/vault-vscode-0.2.1.vsix` (adjust version in the filename), or  
+- **CLI:** `code --install-extension packages/vscode-extension/vault-vscode-0.2.2.vsix` (adjust version in the filename), or  
 - **UI:** Extensions view → `…` → **Install from VSIX…**
 
 ## Settings
