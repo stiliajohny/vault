@@ -1,7 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 
-const { sanitizeEntryName, filterEntries, formatEntryLine } = require("../src/entries");
+const { sanitizeEntryName, filterEntries, formatEntryLine } = require("@vault/core").entries;
 
 test("sanitizeEntryName normalizes unsupported characters", () => {
   assert.equal(sanitizeEntryName(" my env file "), "my-env-file");

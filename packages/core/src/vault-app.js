@@ -4,7 +4,6 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const path = require("node:path");
-const { parseArgs } = require("./args");
 const {
   PASS_ENV_ARG,
   TOTP_ENV_ARG,
@@ -18,8 +17,8 @@ const {
   VAULT_ENV_VAR,
   DEFAULT_VAULT,
 } = require("./constants");
-const { resolveConfigPath, resolveSessionsDir, readConfig, readConfigSync, resolveVaultDir } = require("./config");
-const { promptLine, promptWithDefault, promptSecret } = require("./prompts");
+const { createConfigApi } = require("./config");
+const cred = require("./credentials");
 const { sanitizeEntryName, findByName, filterEntries, formatEntryLine } = require("./entries");
 const {
   deriveKek,
@@ -36,15 +35,18 @@ const {
   readEntries,
   writeEntryFile,
   entryPath,
-  getSessionPath,
-  readSession,
-  writeSession,
-  deleteSession,
+  createSessionStorage,
 } = require("./storage");
 const { generateTotpSecret, isValidTotpCode, verifyTotpCode, base32Decode } = require("./totp");
 const { parseEnvContent, serializeEnv } = require("./env-parser");
 const { backupBeforePush, backupBeforePull } = require("./backup");
 const { getGitRemote } = require("./git-remote");
+
+function noopLog() {}
+
+function missingPromptLine() {
+  return Promise.reject(new Error("Interactive promptLine callback is required for this operation."));
+}
 
 /** Prevent path traversal: resolve under baseDir so load/save cannot read/write outside base. */
 function resolvePathUnderBase(baseDir, requestedPath) {
@@ -63,67 +65,25 @@ function resolvePathUnderBase(baseDir, requestedPath) {
   return path.join(parentReal, path.basename(resolved));
 }
 
-async function run(argv = process.argv) {
-  const [, , command, ...rawArgs] = argv;
-  const options = parseArgs(rawArgs);
+/**
+ * @param {import("./runtime").VaultRuntime} runtime
+ */
+function createVaultContext(runtime) {
+  const config = createConfigApi(runtime);
+  const sessionApi = createSessionStorage(config);
 
-  switch (command) {
-    case "save":
-      await saveCommand(options);
-      break;
-    case "load":
-      await loadCommand(options);
-      break;
-    case "list":
-      await listCommand(options);
-      break;
-    case "delete":
-      await deleteCommand(options);
-      break;
-    case "unlock":
-      await unlockCommand(options);
-      break;
-    case "lock":
-      await lockCommand(options);
-      break;
-    case "status":
-      await statusCommand(options);
-      break;
-    case "set-vault":
-      await setVaultCommand(options);
-      break;
-    case "show-config":
-      await showConfigCommand();
-      break;
-    case "push-secrets":
-      await pushSecretsCommand(options);
-      break;
-    case "pull-secrets":
-      await pullSecretsCommand(options);
-      break;
-    case "tui": {
-      const { runTui } = require("./tui");
-      await runTui(options);
-      break;
-    }
-    case "help":
-    case "--help":
-    case "-h":
-    case undefined:
-      printHelp();
-      break;
-    default:
-      throw new Error(`Unknown command: ${command}`);
+  function resolveVaultDir(vaultArg) {
+    return config.resolveVaultDir(vaultArg);
   }
-}
 
 async function saveCommand(options) {
+  const log = options.log || noopLog;
   const fileArg = options.file || options._[0];
   if (!fileArg) {
     throw new Error("save requires a filename. Example: vault save .env");
   }
 
-  const sourcePath = path.resolve(process.cwd(), fileArg);
+  const sourcePath = path.resolve(runtime.cwd, fileArg);
   const vaultDir = resolveVaultDir(options.vault);
   const entryName = await resolveEntryNameForSave(sourcePath, options);
   const encryptedPath = entryPath(vaultDir, entryName);
@@ -150,13 +110,14 @@ async function saveCommand(options) {
     await fsp.unlink(sourcePath);
   }
 
-  process.stdout.write(`Saved encrypted env: ${encryptedPath}\n`);
+  log(`Saved encrypted env: ${encryptedPath}\n`);
   if (options.remove) {
-    process.stdout.write(`Removed plaintext source: ${sourcePath}\n`);
+    log(`Removed plaintext source: ${sourcePath}\n`);
   }
 }
 
 async function loadCommand(options) {
+  const log = options.log || noopLog;
   const vaultDir = resolveVaultDir(options.vault);
   const manifest = await readVaultManifest(vaultDir);
   const entries = await readEntries(vaultDir);
@@ -165,15 +126,15 @@ async function loadCommand(options) {
   }
 
   const selectedName = options.name || options._[0];
-  const selected = selectedName ? findByName(entries, selectedName) : await promptEntrySelection(entries);
+  const selected = selectedName ? findByName(entries, selectedName) : await promptEntrySelection(entries, options);
   if (!selected) {
     throw new Error("No matching entry found.");
   }
 
   let plaintext;
   if (selected.payload.version === 1) {
-    process.stdout.write("Loading legacy entry format (v1).\n");
-    const legacyPassphrase = await resolveSecret(PASS_ENV_ARG, options, "Enter legacy entry passphrase: ");
+    log("Loading legacy entry format (v1).\n");
+    const legacyPassphrase = await cred.resolveSecret(runtime, options, PASS_ENV_ARG, "Enter legacy entry passphrase: ");
     plaintext = decryptLegacyEntry(selected.payload, legacyPassphrase);
   } else {
     if (!manifest) {
@@ -185,36 +146,38 @@ async function loadCommand(options) {
 
   const defaultTargetName = selected.payload.sourceFile || ".env";
   // Restrict load target to cwd to prevent arbitrary file overwrite.
-  const targetPath = resolvePathUnderBase(process.cwd(), options.target || options._[1] || defaultTargetName);
+  const targetPath = resolvePathUnderBase(runtime.cwd, options.target || options._[1] || defaultTargetName);
 
   if (!options.force && fs.existsSync(targetPath)) {
     throw new Error(`${targetPath} already exists. Re-run with --force to overwrite.`);
   }
 
   await fsp.writeFile(targetPath, plaintext, { mode: 0o600 });
-  process.stdout.write(`Decrypted ${selected.name} into ${targetPath}\n`);
+  log(`Decrypted ${selected.name} into ${targetPath}\n`);
 }
 
 async function listCommand(options) {
+  const log = options.log || noopLog;
   const vaultDir = resolveVaultDir(options.vault);
   const manifest = await readVaultManifest(vaultDir);
   const entries = await readEntries(vaultDir);
   if (entries.length === 0 && !manifest) {
-    process.stdout.write(`Vault is not initialized: ${vaultDir}\n`);
+    log(`Vault is not initialized: ${vaultDir}\n`);
     return;
   }
   if (entries.length === 0) {
-    process.stdout.write(`No entries found in ${vaultDir}\n`);
+    log(`No entries found in ${vaultDir}\n`);
     return;
   }
 
-  process.stdout.write(`Entries in ${vaultDir}:\n`);
+  log(`Entries in ${vaultDir}:\n`);
   entries.forEach((entry, idx) => {
-    process.stdout.write(`${String(idx + 1).padStart(2, " ")}. ${formatEntryLine(entry)}\n`);
+    log(`${String(idx + 1).padStart(2, " ")}. ${formatEntryLine(entry)}\n`);
   });
 }
 
 async function deleteCommand(options) {
+  const log = options.log || noopLog;
   const vaultDir = resolveVaultDir(options.vault);
   const entries = await readEntries(vaultDir);
   if (entries.length === 0) {
@@ -224,22 +187,23 @@ async function deleteCommand(options) {
   const selectedName = options.name || options._[0];
   const selected = selectedName
     ? findByName(entries, selectedName)
-    : await promptEntrySelectionInternal(entries, "delete");
+    : await promptEntrySelectionInternal(entries, "delete", options);
   if (!selected) {
     throw new Error("No matching entry found.");
   }
 
-  const confirm = await promptLine(`Delete '${selected.name}'? Type 'yes' to confirm: `);
+  const confirm = await (options.promptLine || missingPromptLine)(`Delete '${selected.name}'? Type 'yes' to confirm: `);
   if (confirm.toLowerCase() !== "yes") {
-    process.stdout.write("Delete canceled.\n");
+    log("Delete canceled.\n");
     return;
   }
 
   await fsp.unlink(selected.path);
-  process.stdout.write(`Deleted ${selected.name}\n`);
+  log(`Deleted ${selected.name}\n`);
 }
 
 async function unlockCommand(options) {
+  const log = options.log || noopLog;
   const vaultDir = resolveVaultDir(options.vault);
   const manifest = await readVaultManifest(vaultDir);
   if (!manifest) {
@@ -247,51 +211,54 @@ async function unlockCommand(options) {
   }
 
   const session = await createUnlockedSession(vaultDir, options, manifest);
-  process.stdout.write(`Vault unlocked until ${session.expiresAt}.\n`);
+  log(`Vault unlocked until ${session.expiresAt}.\n`);
 }
 
 async function lockCommand(options) {
+  const log = options.log || noopLog;
   const vaultDir = resolveVaultDir(options.vault);
-  const sessionPath = await getSessionPath(vaultDir);
+  const sessionPath = await sessionApi.getSessionPath(vaultDir);
   if (!fs.existsSync(sessionPath)) {
-    process.stdout.write("Vault already locked.\n");
+    log("Vault already locked.\n");
     return;
   }
 
-  await deleteSession(vaultDir);
-  process.stdout.write("Vault locked.\n");
+  await sessionApi.deleteSession(vaultDir);
+  log("Vault locked.\n");
 }
 
 async function statusCommand(options) {
+  const log = options.log || noopLog;
   const vaultDir = resolveVaultDir(options.vault);
   const manifest = await readVaultManifest(vaultDir);
   if (!manifest) {
-    process.stdout.write(`Vault is not initialized: ${vaultDir}\n`);
+    log(`Vault is not initialized: ${vaultDir}\n`);
     return;
   }
 
-  const session = await readSession(vaultDir);
+  const session = await sessionApi.readSession(vaultDir);
   if (session) {
-    process.stdout.write(`Vault unlocked until ${session.expiresAt}.\n`);
+    log(`Vault unlocked until ${session.expiresAt}.\n`);
     return;
   }
 
-  process.stdout.write("Vault is locked.\n");
+  log("Vault is locked.\n");
 }
 
 async function ensureVaultInitialized(vaultDir, options) {
+  const log = options.log || noopLog;
   if (vaultManifestExists(vaultDir)) {
     return;
   }
 
   if (!options.silent) {
-    process.stdout.write(`Initializing vault at ${vaultDir}\n`);
+    log(`Initializing vault at ${vaultDir}\n`);
   }
 
-  const passphrase = await resolveSecret(PASS_ENV_ARG, options, "Create vault passphrase: ");
+  const passphrase = await cred.resolveSecret(runtime, options, PASS_ENV_ARG, "Create vault passphrase: ");
   const confirm = options[PASS_ENV_ARG] || options.passphrase
     ? passphrase
-    : await resolveSecret(PASS_ENV_ARG, options, "Confirm vault passphrase: ");
+    : await cred.resolveSecret(runtime, options, PASS_ENV_ARG, "Confirm vault passphrase: ");
 
   if (passphrase !== confirm) {
     throw new Error("Passphrases do not match.");
@@ -312,12 +279,12 @@ async function ensureVaultInitialized(vaultDir, options) {
 
     base32Decode(totpSecret);
     if (!options.silent) {
-      process.stdout.write("Set this TOTP secret in your authenticator app:\n");
-      process.stdout.write(`${totpSecret}\n`);
-      process.stdout.write("Then enter the current 6-digit code to verify setup.\n");
+      log("Set this TOTP secret in your authenticator app:\n");
+      log(`${totpSecret}\n`);
+      log("Then enter the current 6-digit code to verify setup.\n");
     }
 
-    const code = await resolveCode(options, "Enter TOTP code: ");
+    const code = await cred.resolveCode(runtime, options, "Enter TOTP code: ");
     if (!isValidTotpCode(code)) {
       throw new Error("Invalid TOTP code format.");
     }
@@ -354,7 +321,7 @@ async function ensureVaultInitialized(vaultDir, options) {
 
   await writeVaultManifest(vaultDir, manifest);
   if (!options.silent) {
-    process.stdout.write(`Vault initialized: ${path.join(vaultDir, "vault.json")}\n`);
+    log(`Vault initialized: ${path.join(vaultDir, "vault.json")}\n`);
   }
 
   const ttlSeconds = parseTtlSeconds(options);
@@ -366,11 +333,11 @@ async function ensureVaultInitialized(vaultDir, options) {
     expiresAt,
     createdAt: new Date().toISOString(),
   };
-  await writeSession(vaultDir, session);
+  await sessionApi.writeSession(vaultDir, session);
 }
 
 async function ensureUnlocked(vaultDir, options, manifestArg) {
-  const existing = await readSession(vaultDir);
+  const existing = await sessionApi.readSession(vaultDir);
   if (existing) {
     return existing;
   }
@@ -401,7 +368,7 @@ function validateManifest(manifest) {
 async function createUnlockedSession(vaultDir, options, manifest) {
   validateManifest(manifest);
 
-  const passphrase = await resolveSecret(PASS_ENV_ARG, options, "Enter vault passphrase: ");
+  const passphrase = await cred.resolveSecret(runtime, options, PASS_ENV_ARG, "Enter vault passphrase: ");
   if (!passphrase) {
     throw new Error("Passphrase cannot be empty.");
   }
@@ -424,7 +391,7 @@ async function createUnlockedSession(vaultDir, options, manifest) {
     } catch {
       throw new Error("Failed to unlock vault. Check passphrase.");
     }
-    const code = await resolveCode(options, "Enter TOTP code: ");
+    const code = await cred.resolveCode(runtime, options, "Enter TOTP code: ");
     if (!isValidTotpCode(code)) {
       throw new Error("Invalid TOTP code format.");
     }
@@ -443,7 +410,7 @@ async function createUnlockedSession(vaultDir, options, manifest) {
     createdAt: new Date().toISOString(),
   };
 
-  await writeSession(vaultDir, session);
+  await sessionApi.writeSession(vaultDir, session);
   return { dek, expiresAt };
 }
 
@@ -456,24 +423,25 @@ function parseTtlSeconds(options) {
     return ttl;
   }
 
-  const config = readConfigSync();
-  if (Number.isInteger(config.unlockTtlSeconds) && config.unlockTtlSeconds > 0) {
-    return config.unlockTtlSeconds;
+  const cfg = config.readConfigSync();
+  if (Number.isInteger(cfg.unlockTtlSeconds) && cfg.unlockTtlSeconds > 0) {
+    return cfg.unlockTtlSeconds;
   }
 
   return DEFAULT_UNLOCK_TTL_SECONDS;
 }
 
 async function setVaultCommand(options) {
+  const log = options.log || noopLog;
   const vault = options.vault;
   if (!vault) {
     throw new Error("set-vault requires --vault <dir>.");
   }
 
-  const resolvedVault = path.resolve(process.cwd(), vault);
-  const configPath = resolveConfigPath();
+  const resolvedVault = path.resolve(runtime.cwd, vault);
+  const configPath = config.resolveConfigPath();
   const configDir = path.dirname(configPath);
-  const prior = await readConfig();
+  const prior = await config.readConfig();
   const next = {
     ...prior,
     defaultVault: resolvedVault,
@@ -489,18 +457,19 @@ async function setVaultCommand(options) {
 
   await fsp.mkdir(configDir, { recursive: true });
   await fsp.writeFile(configPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-  process.stdout.write(`Default vault set to: ${resolvedVault}\n`);
-  process.stdout.write(`Config file: ${configPath}\n`);
+  log(`Default vault set to: ${resolvedVault}\n`);
+  log(`Config file: ${configPath}\n`);
 }
 
-async function showConfigCommand() {
-  const configPath = resolveConfigPath();
-  const config = await readConfig();
-  const defaultVault = config.defaultVault || "(not set)";
-  const ttl = config.unlockTtlSeconds || DEFAULT_UNLOCK_TTL_SECONDS;
-  process.stdout.write(`Config file: ${configPath}\n`);
-  process.stdout.write(`defaultVault: ${defaultVault}\n`);
-  process.stdout.write(`unlockTtlSeconds: ${ttl}\n`);
+async function showConfigCommand(options = {}) {
+  const log = options.log || noopLog;
+  const configPath = config.resolveConfigPath();
+  const cfg = await config.readConfig();
+  const defaultVault = cfg.defaultVault || "(not set)";
+  const ttl = cfg.unlockTtlSeconds || DEFAULT_UNLOCK_TTL_SECONDS;
+  log(`Config file: ${configPath}\n`);
+  log(`defaultVault: ${defaultVault}\n`);
+  log(`unlockTtlSeconds: ${ttl}\n`);
 }
 
 /**
@@ -509,13 +478,14 @@ async function showConfigCommand() {
  * If --repo is omitted and cwd is inside a git repo with origin, uses that remote after user confirmation.
  */
 async function pushSecretsCommand(options) {
+  const log = options.log || noopLog;
   let provider = (options.provider || "").toLowerCase();
   let repo = options.repo;
 
   if (!repo || typeof repo !== "string") {
-    const remote = await getGitRemote(process.cwd());
+    const remote = await getGitRemote(runtime.cwd);
     if (remote) {
-      const confirm = await promptLine(
+      const confirm = await (options.promptLine || missingPromptLine)(
         `Push to origin? ${remote.repo} (${remote.provider}). Confirm? [y/N]: `
       );
       if (confirm.toLowerCase() !== "y" && confirm.toLowerCase() !== "yes") {
@@ -534,10 +504,10 @@ async function pushSecretsCommand(options) {
   // Check token first so the user knows upfront if they can continue.
   if (provider === "github") {
     const github = require("./remote-github");
-    github.resolveToken(options);
+    github.resolveToken(options, runtime.env);
   } else {
     const gitlab = require("./remote-gitlab");
-    gitlab.resolveToken(options);
+    gitlab.resolveToken(options, runtime.env);
   }
 
   const vaultDir = resolveVaultDir(options.vault);
@@ -547,7 +517,7 @@ async function pushSecretsCommand(options) {
   }
   const entries = await readEntries(vaultDir);
   const entryName = options.name || options.entry || options._[0];
-  const selected = entryName ? findByName(entries, entryName) : await promptEntrySelectionInternal(entries, "push");
+  const selected = entryName ? findByName(entries, entryName) : await promptEntrySelectionInternal(entries, "push", options);
   if (!selected) {
     throw new Error("No matching entry found.");
   }
@@ -564,31 +534,31 @@ async function pushSecretsCommand(options) {
   if (doBackup) {
     const { backupPath } = await backupBeforePush(vaultDir, selected.path, selected.name);
     if (!options.silent) {
-      process.stdout.write(`Backup: ${backupPath}\n`);
+      log(`Backup: ${backupPath}\n`);
     }
   }
 
   if (provider === "github") {
     const github = require("./remote-github");
-    const token = github.resolveToken(options);
+    const token = github.resolveToken(options, runtime.env);
     const { owner, repo: repoName } = github.parseRepo(repo);
     for (const key of keys) {
       const value = env[key] ?? "";
       await github.setRepositorySecret(owner, repoName, key, value, token);
-      if (!options.silent) process.stdout.write(`Pushed secret: ${key}\n`);
+      if (!options.silent) log(`Pushed secret: ${key}\n`);
     }
-    process.stdout.write(`Pushed ${keys.length} secrets to GitHub ${repo}.\n`);
+    log(`Pushed ${keys.length} secrets to GitHub ${repo}.\n`);
   } else {
     const gitlab = require("./remote-gitlab");
-    const token = gitlab.resolveToken(options);
-    const baseUrl = gitlab.resolveBaseUrl(options);
+    const token = gitlab.resolveToken(options, runtime.env);
+    const baseUrl = gitlab.resolveBaseUrl(options, runtime.env);
     const projectId = gitlab.resolveProjectId(repo);
     for (const key of keys) {
       const value = env[key] ?? "";
       await gitlab.setProjectVariable(projectId, key, value, token, baseUrl);
-      if (!options.silent) process.stdout.write(`Pushed variable: ${key}\n`);
+      if (!options.silent) log(`Pushed variable: ${key}\n`);
     }
-    process.stdout.write(`Pushed ${keys.length} variables to GitLab ${repo}.\n`);
+    log(`Pushed ${keys.length} variables to GitLab ${repo}.\n`);
   }
 }
 
@@ -598,6 +568,7 @@ async function pushSecretsCommand(options) {
  * Backs up existing vault entry and optional remote snapshot by default.
  */
 async function pullSecretsCommand(options) {
+  const log = options.log || noopLog;
   const provider = (options.provider || "").toLowerCase();
   if (provider !== "gitlab") {
     throw new Error("pull-secrets is only supported for GitLab (GitHub does not expose secret values). Use --provider gitlab.");
@@ -613,14 +584,14 @@ async function pullSecretsCommand(options) {
   await ensureVaultInitialized(vaultDir, options);
 
   const gitlab = require("./remote-gitlab");
-  const token = gitlab.resolveToken(options);
-  const baseUrl = gitlab.resolveBaseUrl(options);
+  const token = gitlab.resolveToken(options, runtime.env);
+  const baseUrl = gitlab.resolveBaseUrl(options, runtime.env);
   const projectId = gitlab.resolveProjectId(repo);
 
   const variables = await gitlab.listProjectVariables(projectId, token, baseUrl);
   const keys = variables.map((v) => v.key);
   if (keys.length === 0) {
-    process.stdout.write("No variables found in GitLab project.\n");
+    log("No variables found in GitLab project.\n");
     return;
   }
 
@@ -636,7 +607,7 @@ async function pullSecretsCommand(options) {
 
   if (doBackup && fs.existsSync(encryptedPath)) {
     const { backupPaths } = await backupBeforePull(vaultDir, encryptedPath, entryName);
-    if (!options.silent && backupPaths.length > 0) process.stdout.write(`Backup: ${backupPaths[0]}\n`);
+    if (!options.silent && backupPaths.length > 0) log(`Backup: ${backupPaths[0]}\n`);
   } else if (doBackup) {
     const { backupPaths } = await backupBeforePull(vaultDir, null, null, {
       keys,
@@ -644,7 +615,7 @@ async function pullSecretsCommand(options) {
       repo,
     });
     if (!options.silent && backupPaths.length > 0) {
-      process.stdout.write(`Backup snapshot: ${backupPaths[0]}\n`);
+      log(`Backup snapshot: ${backupPaths[0]}\n`);
     }
   }
 
@@ -656,23 +627,24 @@ async function pullSecretsCommand(options) {
     sourceDir: "gitlab",
   });
   await writeEntryFile(encryptedPath, payload);
-  process.stdout.write(`Pulled ${keys.length} variables into vault entry: ${entryName}\n`);
+  log(`Pulled ${keys.length} variables into vault entry: ${entryName}\n`);
 }
 
-async function promptEntrySelection(entries) {
-  return promptEntrySelectionInternal(entries, "load");
+async function promptEntrySelection(entries, options) {
+  return promptEntrySelectionInternal(entries, "load", options);
 }
 
-async function promptEntrySelectionInternal(entries, actionLabel) {
+async function promptEntrySelectionInternal(entries, actionLabel, options) {
+    const log = (options && options.log) || noopLog;
   let candidates = entries;
 
   while (true) {
-    process.stdout.write(`Choose an env entry to ${actionLabel} (number or search by file/folder):\n`);
+    log(`Choose an env entry to ${actionLabel} (number or search by file/folder):\n`);
     candidates.forEach((entry, index) => {
-      process.stdout.write(`${index + 1}. ${formatEntryLine(entry)}\n`);
+      log(`${index + 1}. ${formatEntryLine(entry)}\n`);
     });
 
-    const answer = (await promptLine("Selection/Search: ")).trim();
+    const answer = (await (options.promptLine || missingPromptLine)("Selection/Search: ")).trim();
     if (!answer) {
       throw new Error("Selection cannot be empty.");
     }
@@ -684,14 +656,14 @@ async function promptEntrySelectionInternal(entries, actionLabel) {
 
     const filtered = filterEntries(entries, answer);
     if (filtered.length === 0) {
-      process.stdout.write(`No matches for '${answer}'. Try again.\n`);
+      log(`No matches for '${answer}'. Try again.\n`);
       continue;
     }
     if (filtered.length === 1) {
       return filtered[0];
     }
 
-    process.stdout.write(`Found ${filtered.length} matches. Narrow your search or pick a number.\n`);
+    log(`Found ${filtered.length} matches. Narrow your search or pick a number.\n`);
     candidates = filtered;
   }
 }
@@ -702,40 +674,6 @@ async function resolveEntryNameForSave(sourcePath, options) {
   }
 
   return sanitizeEntryName(path.basename(sourcePath));
-}
-
-async function resolveSecret(envArgName, options, promptText) {
-  if (typeof options.passphrase === "string" && options.passphrase.length > 0) {
-    return options.passphrase;
-  }
-  const envName = options[envArgName];
-  if (envName) {
-    const value = process.env[envName];
-    if (typeof value !== "string" || value.length === 0) {
-      throw new Error(`Environment variable ${envName} is empty or not set.`);
-    }
-    return value;
-  }
-  return promptSecret(promptText);
-}
-
-async function resolveCode(options, promptText) {
-  if (typeof options.totpCode === "string" && options.totpCode.trim().length > 0) {
-    return options.totpCode.trim();
-  }
-  const envName = options[TOTP_ENV_ARG];
-  if (envName) {
-    const value = process.env[envName];
-    if (typeof value !== "string" || value.length === 0) {
-      throw new Error(`Environment variable ${envName} is empty or not set.`);
-    }
-    return value.trim();
-  }
-  // Avoid reading TOTP from piped stdin (echo/leak); require env or TTY.
-  if (!process.stdin.isTTY) {
-    throw new Error("TOTP required. Use --totp-env <VAR> or run in an interactive terminal.");
-  }
-  return promptLine(promptText);
 }
 
 async function assertFileExists(filePath) {
@@ -752,49 +690,11 @@ async function assertFileExists(filePath) {
   }
 }
 
-function printHelp() {
-  process.stdout.write(
-    [
-      "vault: encryption + unlock session for env files",
-      "",
-      "Usage:",
-      "  vault save <filename> [--vault <dir>] [--remove] [--force] [--no-totp] [--passphrase-env <ENV_VAR>] [--totp-env <ENV_VAR>] [--ttl <seconds>]",
-      "  vault load [--vault <dir>] [--force] [--passphrase-env <ENV_VAR>] [--totp-env <ENV_VAR>] [--ttl <seconds>]",
-      "  vault delete [name] [--vault <dir>]",
-      "  vault list [--vault <dir>]",
-      "  vault unlock [--vault <dir>] [--passphrase-env <ENV_VAR>] [--totp-env <ENV_VAR>] [--ttl <seconds>]",
-      "  vault lock [--vault <dir>]",
-      "  vault status [--vault <dir>]",
-      "  vault set-vault --vault <dir> [--ttl <seconds>]",
-      "  vault show-config",
-      "  vault push-secrets [--provider github|gitlab] [--repo <owner/repo|project-id>] [--name <entry>] [--no-backup] [--token-env <ENV_VAR>]",
-      "  vault pull-secrets --provider gitlab --repo <project-id> [--name <entry>] [--no-backup] [--token-env <ENV_VAR>]",
-      "  vault tui [--vault <dir>]",
-      "",
-      "Notes:",
-      `  --vault resolution order: --vault flag, ${VAULT_ENV_VAR}, config default, ./${DEFAULT_VAULT}`,
-      "  Vault initializes on first save: one passphrase; use --no-totp to skip TOTP",
-      "  --totp-secret can be supplied on first save to use a pre-existing TOTP seed",
-      "  --remove deletes plaintext source after successful encryption",
-      "  --ttl controls unlock session duration in seconds (default 600)",
-      "  --passphrase-env and --totp-env read secrets from environment variables (prefer over argv)",
-      "Push to remote (GitHub Actions / GitLab CI):",
-      "  From a git repo:  cd into the repo, run vault push-secrets (no --repo).",
-      "  Vault will detect origin and ask: 'Push to origin? owner/repo (github). Confirm? [y/N]'.",
-      "  With explicit repo: vault push-secrets --provider github --repo owner/repo [--name <entry>]",
-      "  Token: set GITHUB_TOKEN or GITLAB_TOKEN, or use --token-env <ENV_VAR>. Backup by default; use --no-backup to skip.",
-      "",
-      "  pull-secrets: GitLab only (GitHub does not expose values). Backup by default.",
-      `  Session files are stored in ${resolveSessionsDir()}`,
-    ].join("\n")
-  );
-}
-
 // --- Headless API for TUI (options.silent = true avoids stdout) ---
 
 async function getVaultStatus(vaultDir) {
   const manifest = await readVaultManifest(vaultDir);
-  const session = await readSession(vaultDir);
+  const session = await sessionApi.readSession(vaultDir);
   return {
     initialized: !!manifest,
     unlocked: !!session,
@@ -810,7 +710,7 @@ async function getEntriesList(vaultDir) {
 
 async function loadEntryToPath(vaultDir, entryName, targetPath, options = {}) {
   // Validate target path so TUI/API cannot write outside cwd (e.g. from payload.sourceFile).
-  const safeTargetPath = resolvePathUnderBase(process.cwd(), targetPath);
+  const safeTargetPath = resolvePathUnderBase(runtime.cwd, targetPath);
   const manifest = await readVaultManifest(vaultDir);
   const entries = await readEntries(vaultDir);
   const selected = findByName(entries, entryName);
@@ -819,7 +719,7 @@ async function loadEntryToPath(vaultDir, entryName, targetPath, options = {}) {
   }
   let plaintext;
   if (selected.payload.version === 1) {
-    const legacyPassphrase = options.passphrase ?? (await resolveSecret(PASS_ENV_ARG, options, ""));
+    const legacyPassphrase = options.passphrase ?? (await cred.resolveSecret(runtime, options, PASS_ENV_ARG, ""));
     plaintext = decryptLegacyEntry(selected.payload, legacyPassphrase);
   } else {
     if (!manifest) {
@@ -850,7 +750,7 @@ async function getEntryPlaintext(vaultDir, entryName, options = {}) {
   }
   let plaintext;
   if (selected.payload.version === 1) {
-    const legacyPassphrase = options.passphrase ?? (await resolveSecret(PASS_ENV_ARG, options, ""));
+    const legacyPassphrase = options.passphrase ?? (await cred.resolveSecret(runtime, options, PASS_ENV_ARG, ""));
     plaintext = decryptLegacyEntry(selected.payload, legacyPassphrase);
   } else {
     if (!manifest) {
@@ -902,40 +802,58 @@ async function unlockWithCredentials(vaultDir, options) {
 }
 
 async function lockVault(vaultDir) {
-  await deleteSession(vaultDir);
+  await sessionApi.deleteSession(vaultDir);
 }
 
 async function getConfigForTui() {
-  const config = await readConfig();
+  const cfg = await config.readConfig();
   return {
-    defaultVault: config.defaultVault,
-    unlockTtlSeconds: config.unlockTtlSeconds ?? DEFAULT_UNLOCK_TTL_SECONDS,
+    defaultVault: cfg.defaultVault,
+    unlockTtlSeconds: cfg.unlockTtlSeconds ?? DEFAULT_UNLOCK_TTL_SECONDS,
   };
 }
 
 async function setConfigFromTui(updates) {
-  const configPath = resolveConfigPath();
+  const configPath = config.resolveConfigPath();
   const configDir = path.dirname(configPath);
-  const prior = await readConfig();
+  const prior = await config.readConfig();
   const next = { ...prior, ...updates };
   await fsp.mkdir(configDir, { recursive: true });
   await fsp.writeFile(configPath, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
 }
 
+
+  return {
+    runtime,
+    config,
+    resolveVaultDir,
+    resolvePathUnderBase,
+    saveCommand,
+    loadCommand,
+    listCommand,
+    deleteCommand,
+    unlockCommand,
+    lockCommand,
+    statusCommand,
+    setVaultCommand,
+    showConfigCommand,
+    pushSecretsCommand,
+    pullSecretsCommand,
+    getVaultStatus,
+    getEntriesList,
+    loadEntryToPath,
+    getEntryPlaintext,
+    deleteEntryByName,
+    saveFileToVault,
+    unlockWithCredentials,
+    lockVault,
+    getConfigForTui,
+    setConfigFromTui,
+  };
+}
+
+
 module.exports = {
-  run,
-  resolveVaultDir,
+  createVaultContext,
   resolvePathUnderBase,
-  getVaultStatus,
-  getEntriesList,
-  loadEntryToPath,
-  getEntryPlaintext,
-  deleteEntryByName,
-  saveFileToVault,
-  unlockWithCredentials,
-  lockVault,
-  getConfigForTui,
-  setConfigFromTui,
-  pushSecretsCommand,
-  pullSecretsCommand,
 };

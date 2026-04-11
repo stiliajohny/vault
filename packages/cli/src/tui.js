@@ -2,25 +2,11 @@
 
 const path = require("node:path");
 const blessed = require("neo-blessed");
-const {
-  resolveVaultDir,
-  resolvePathUnderBase,
-  getVaultStatus,
-  getEntriesList,
-  loadEntryToPath,
-  getEntryPlaintext,
-  deleteEntryByName,
-  saveFileToVault,
-  unlockWithCredentials,
-  lockVault,
-  getConfigForTui,
-  setConfigFromTui,
-  pushSecretsCommand,
-  pullSecretsCommand,
-} = require("./app");
-const { filterEntries, formatEntryLine } = require("./entries");
-const { DEFAULT_UNLOCK_TTL_SECONDS } = require("./constants");
-const { getGitRemote } = require("./git-remote");
+const vaultCore = require("@vault/core");
+const { filterEntries, formatEntryLine } = vaultCore.entries;
+const { DEFAULT_UNLOCK_TTL_SECONDS } = vaultCore.constants;
+const { getGitRemote } = vaultCore.gitRemote;
+const { resolvePathUnderBase } = vaultCore;
 
 function getSize() {
   const rows = process.stdout.rows || 24;
@@ -74,8 +60,10 @@ async function runTui(options = {}) {
     throw new Error("TUI requires an interactive terminal (TTY).");
   }
 
-  const vaultDir = resolveVaultDir(options.vault);
+  const ctx = vaultCore.createVaultContext(vaultCore.defaultRuntimeFromProcess());
+  const vaultDir = ctx.resolveVaultDir(options.vault);
   const state = {
+    ctx,
     view: "list",
     vaultDir,
     entries: [],
@@ -379,8 +367,8 @@ function renderContent(state) {
 
 async function refreshData(state) {
   try {
-    state.status = await getVaultStatus(state.vaultDir);
-    state.entries = await getEntriesList(state.vaultDir);
+    state.status = await state.ctx.getVaultStatus(state.vaultDir);
+    state.entries = await state.ctx.getEntriesList(state.vaultDir);
   } catch (err) {
     state.entries = [];
     state.message = err.message || "Failed to load vault";
@@ -434,8 +422,8 @@ async function handleListKey(state, key) {
     try {
       const targetName = entry.payload.sourceFile || ".env";
       // Restrict to cwd to prevent path traversal.
-      const targetPath = resolvePathUnderBase(process.cwd(), targetName);
-      await loadEntryToPath(state.vaultDir, entry.name, targetPath, { force: true, silent: true });
+      const targetPath = resolvePathUnderBase(state.ctx.runtime.cwd, targetName);
+      await state.ctx.loadEntryToPath(state.vaultDir, entry.name, targetPath, { force: true, silent: true });
       state.message = `Loaded ${entry.name} → ${targetPath}`;
       state.messageType = "success";
       await refreshData(state);
@@ -474,7 +462,7 @@ async function handleListKey(state, key) {
   }
   if (key === "cmd_lock") {
     try {
-      await lockVault(state.vaultDir);
+      await state.ctx.lockVault(state.vaultDir);
       state.message = "Vault locked.";
       state.messageType = "success";
       await refreshData(state);
@@ -486,7 +474,7 @@ async function handleListKey(state, key) {
   }
   if (key === "cmd_config") {
     try {
-      const cfg = await getConfigForTui();
+      const cfg = await state.ctx.getConfigForTui();
       state.form.config = {
         vaultPath: cfg.defaultVault || state.vaultDir,
         ttl: String(cfg.unlockTtlSeconds ?? DEFAULT_UNLOCK_TTL_SECONDS),
@@ -508,7 +496,7 @@ async function handleListKey(state, key) {
     let repo = "";
     let fromGitOrigin = false;
     try {
-      const remote = await getGitRemote(process.cwd());
+      const remote = await getGitRemote(state.ctx.runtime.cwd);
       if (remote) {
         provider = remote.provider;
         repo = remote.repo;
@@ -541,7 +529,7 @@ async function handleListKey(state, key) {
       return;
     }
     try {
-      const plain = await getEntryPlaintext(state.vaultDir, entry.name, { silent: true });
+      const plain = await state.ctx.getEntryPlaintext(state.vaultDir, entry.name, { silent: true });
       state.viewEnvContent = plain;
       state.viewEnvName = entry.name;
       state.view = "view-env";
@@ -594,7 +582,7 @@ async function submitUnlock(state) {
     return;
   }
   try {
-    await unlockWithCredentials(state.vaultDir, {
+    await state.ctx.unlockWithCredentials(state.vaultDir, {
       passphrase: passphrase.trim(),
       totpCode: totp.trim() || undefined,
       silent: true,
@@ -607,13 +595,13 @@ async function submitUnlock(state) {
     if (state._pendingAction && state._pendingAction.type === "load") {
       const entry = state._pendingAction.entry;
       // Restrict to cwd to prevent path traversal.
-      const targetPath = resolvePathUnderBase(process.cwd(), entry.payload.sourceFile || ".env");
-      await loadEntryToPath(state.vaultDir, entry.name, targetPath, { force: true, silent: true });
+      const targetPath = resolvePathUnderBase(state.ctx.runtime.cwd, entry.payload.sourceFile || ".env");
+      await state.ctx.loadEntryToPath(state.vaultDir, entry.name, targetPath, { force: true, silent: true });
       state.message = `Loaded ${entry.name} → ${targetPath}`;
       state._pendingAction = null;
     } else if (state._pendingAction && state._pendingAction.type === "view") {
       const entry = state._pendingAction.entry;
-      const plain = await getEntryPlaintext(state.vaultDir, entry.name, { silent: true });
+      const plain = await state.ctx.getEntryPlaintext(state.vaultDir, entry.name, { silent: true });
       state.viewEnvContent = plain;
       state.viewEnvName = entry.name;
       state.view = "view-env";
@@ -678,9 +666,9 @@ async function submitSave(state) {
   }
   try {
     // Restrict to cwd to prevent path traversal.
-    const sourcePath = resolvePathUnderBase(process.cwd(), filePath.trim());
+    const sourcePath = resolvePathUnderBase(state.ctx.runtime.cwd, filePath.trim());
     const name = entryName.trim() || path.basename(sourcePath);
-    await saveFileToVault(state.vaultDir, sourcePath, name, {
+    await state.ctx.saveFileToVault(state.vaultDir, sourcePath, name, {
       remove: !!remove,
       force: false,
       silent: true,
@@ -773,8 +761,9 @@ async function submitRemote(state) {
 }
 
 async function runRemoteSync(state, opts, direction, provider, repoTrimmed) {
+  const remoteOpts = { ...opts, log: () => {} };
   if (direction === "push") {
-    await pushSecretsCommand(opts);
+    await state.ctx.pushSecretsCommand(remoteOpts);
     state.message = `Pushed secrets to ${provider} ${repoTrimmed}.`;
   } else {
     if (provider !== "gitlab") {
@@ -782,7 +771,7 @@ async function runRemoteSync(state, opts, direction, provider, repoTrimmed) {
       state.messageType = "error";
       return;
     }
-    await pullSecretsCommand(opts);
+    await state.ctx.pullSecretsCommand(remoteOpts);
     state.message = `Pulled variables from GitLab into vault.`;
   }
   state.messageType = "success";
@@ -851,11 +840,11 @@ async function submitConfig(state) {
     return;
   }
   try {
-    await setConfigFromTui({
-      defaultVault: path.resolve(process.cwd(), vaultPath.trim()),
+    await state.ctx.setConfigFromTui({
+      defaultVault: path.resolve(state.ctx.runtime.cwd, vaultPath.trim()),
       unlockTtlSeconds: ttlNum,
     });
-    state.vaultDir = path.resolve(process.cwd(), vaultPath.trim());
+    state.vaultDir = path.resolve(state.ctx.runtime.cwd, vaultPath.trim());
     state.message = "Config saved.";
     state.messageType = "success";
     state.view = "list";
@@ -870,7 +859,7 @@ async function handleConfirmDeleteKey(state, key, exit) {
   if (key === "y" || key === "Y") {
     if (!state.confirmDeleteEntry) return;
     try {
-      await deleteEntryByName(state.vaultDir, state.confirmDeleteEntry.name);
+      await state.ctx.deleteEntryByName(state.vaultDir, state.confirmDeleteEntry.name);
       state.message = `Deleted ${state.confirmDeleteEntry.name}.`;
       state.messageType = "success";
       await refreshData(state);

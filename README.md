@@ -1,6 +1,6 @@
 # vault
 
-`vault` is a local-first CLI for securely saving and restoring secret files (commonly `.env`) with a vault-level passphrase + TOTP model.
+`vault` is a local-first CLI for securely saving and restoring secret files (commonly `.env`) with a vault-level passphrase + TOTP model. Shared cryptography and file logic live in **`@vault/core`**; this repo is an **npm workspace** with the CLI, core library, and an optional **VS Code** extension.
 
 ## Why
 
@@ -13,14 +13,28 @@ Many developers remove inactive repos to keep machines clean, then lose time rec
 - Short-lived unlock sessions (default 10 minutes).
 - Interactive searchable selection for `load` and `delete` (by entry, filename, or source folder).
 - Legacy read compatibility for v1 encrypted entries.
-- Zero external runtime dependencies.
+- Push to **GitHub Actions** secrets / **GitLab CI** variables (GitHub encryption uses libsodium sealed boxes).
 
-## Install
+## Monorepo layout
+
+- `packages/core` — **`@vault/core`** (library used by CLI and editor).
+- `packages/cli` — **`vault-cli`** (`vault` binary, TUI, prompts).
+- `packages/vscode-extension` — **`vault-vscode`** (Explorer view, commands; uses `@vault/core` only).
+
+## Install (CLI)
+
+From the repository root:
 
 ```bash
 npm install
-npm link
+npm link -w vault-cli
 vault help
+```
+
+Or run without global link:
+
+```bash
+npx -w vault-cli vault help
 ```
 
 ## Core Commands
@@ -52,7 +66,11 @@ Run `vault tui` for an interactive terminal UI:
 - **P** Push/Pull remote: sync vault entry to GitHub Actions secrets or GitLab CI variables (form: provider, repo, entry name, direction, optional token env). Backup is created by default.
 - **/** Start filter; **Esc** back or clear filter; **q** quit.
 
-Requires a TTY. Uses only Node built-ins (no extra dependencies).
+Requires a TTY.
+
+## VS Code extension
+
+The `vault-vscode` workspace package contributes a **Vault** Explorer view (vault status/entries and workspace `**/.env` discovery), plus commands such as unlock, lock, status, load entry, save active file, and delete entry. Build the bundled host file with `npm run build -w vault-vscode`. Install a VSIX with `vsce package` from `packages/vscode-extension` when you are ready to distribute.
 
 ## Typical Flow
 
@@ -120,26 +138,16 @@ vault save /path/to/repo/.env my-api --remove
 - The vault assumes the vault directory is trusted (no integrity signing).
 - See [`SECURITY.md`](SECURITY.md) for threat model and operational guidance.
 
-## Project Structure
-
-- CLI entrypoint: `bin/vault.js`
-- App orchestration: `src/app.js`
-- Crypto: `src/crypto-utils.js`
-- TOTP: `src/totp.js`
-- Storage/session: `src/storage.js`
-- Config paths: `src/config.js`
-- Prompt handling: `src/prompts.js`
-- TUI: `src/tui.js`
-- Tests: `test/`
-
-Architecture details: [`docs/architecture.md`](docs/architecture.md)
-
 ## Development
 
 ```bash
-npm run lint
+npm install
+npm run lint --workspaces --if-present
 npm test
+npm run build -w vault-vscode
 ```
+
+Architecture details: [`docs/architecture.md`](docs/architecture.md)
 
 ## License
 

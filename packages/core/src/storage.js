@@ -5,7 +5,6 @@ const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const path = require("node:path");
 const { FILE_EXT, MANIFEST_FILE } = require("./constants");
-const { resolveSessionsDir } = require("./config");
 
 async function readVaultManifest(vaultDir) {
   const manifestPath = path.join(vaultDir, MANIFEST_FILE);
@@ -45,9 +44,8 @@ async function readEntries(vaultDir) {
     try {
       resolvedPath = await fsp.realpath(fullPath);
     } catch {
-      continue; // e.g. broken symlink
+      continue;
     }
-    // Ignore symlinks that point outside vault to avoid reading arbitrary files.
     if (resolvedPath !== vaultReal && !resolvedPath.startsWith(vaultReal + path.sep)) {
       continue;
     }
@@ -74,58 +72,71 @@ function entryPath(vaultDir, entryName) {
   return path.join(vaultDir, `${entryName}${FILE_EXT}`);
 }
 
-async function getSessionPath(vaultDir) {
-  const normalizedVault = path.resolve(vaultDir);
-  const digest = crypto.createHash("sha256").update(normalizedVault).digest("hex");
-  const sessionsDir = resolveSessionsDir();
-  await fsp.mkdir(sessionsDir, { recursive: true });
-  return path.join(sessionsDir, `${digest}.json`);
-}
-
-async function readSession(vaultDir) {
-  const sessionPath = await getSessionPath(vaultDir);
-  try {
-    const raw = await fsp.readFile(sessionPath, "utf8");
-    const session = JSON.parse(raw);
-    if (!session || typeof session !== "object") {
-      return null;
-    }
-
-    if (!session.expiresAt || Number.isNaN(Date.parse(session.expiresAt))) {
-      await safeUnlink(sessionPath);
-      return null;
-    }
-
-    if (Date.now() >= Date.parse(session.expiresAt)) {
-      await safeUnlink(sessionPath);
-      return null;
-    }
-
-    if (!session.dek || typeof session.dek !== "string") {
-      await safeUnlink(sessionPath);
-      return null;
-    }
-
-    return {
-      dek: Buffer.from(session.dek, "base64"),
-      expiresAt: session.expiresAt,
-    };
-  } catch (error) {
-    if (error.code === "ENOENT") {
-      return null;
-    }
-    throw new Error(`Failed to read session: ${error.message}`);
+/**
+ * Session file helpers need resolveSessionsDir from config.
+ * @param {ReturnType<import("./config").createConfigApi>} configApi
+ */
+function createSessionStorage(configApi) {
+  async function getSessionPath(vaultDir) {
+    const normalizedVault = path.resolve(vaultDir);
+    const digest = crypto.createHash("sha256").update(normalizedVault).digest("hex");
+    const sessionsDir = configApi.resolveSessionsDir();
+    await fsp.mkdir(sessionsDir, { recursive: true });
+    return path.join(sessionsDir, `${digest}.json`);
   }
-}
 
-async function writeSession(vaultDir, session) {
-  const sessionPath = await getSessionPath(vaultDir);
-  await fsp.writeFile(sessionPath, `${JSON.stringify(session, null, 2)}\n`, { mode: 0o600 });
-}
+  async function readSession(vaultDir) {
+    const sessionPath = await getSessionPath(vaultDir);
+    try {
+      const raw = await fsp.readFile(sessionPath, "utf8");
+      const session = JSON.parse(raw);
+      if (!session || typeof session !== "object") {
+        return null;
+      }
 
-async function deleteSession(vaultDir) {
-  const sessionPath = await getSessionPath(vaultDir);
-  await safeUnlink(sessionPath);
+      if (!session.expiresAt || Number.isNaN(Date.parse(session.expiresAt))) {
+        await safeUnlink(sessionPath);
+        return null;
+      }
+
+      if (Date.now() >= Date.parse(session.expiresAt)) {
+        await safeUnlink(sessionPath);
+        return null;
+      }
+
+      if (!session.dek || typeof session.dek !== "string") {
+        await safeUnlink(sessionPath);
+        return null;
+      }
+
+      return {
+        dek: Buffer.from(session.dek, "base64"),
+        expiresAt: session.expiresAt,
+      };
+    } catch (error) {
+      if (error.code === "ENOENT") {
+        return null;
+      }
+      throw new Error(`Failed to read session: ${error.message}`);
+    }
+  }
+
+  async function writeSession(vaultDir, session) {
+    const sessionPath = await getSessionPath(vaultDir);
+    await fsp.writeFile(sessionPath, `${JSON.stringify(session, null, 2)}\n`, { mode: 0o600 });
+  }
+
+  async function deleteSession(vaultDir) {
+    const sessionPath = await getSessionPath(vaultDir);
+    await safeUnlink(sessionPath);
+  }
+
+  return {
+    getSessionPath,
+    readSession,
+    writeSession,
+    deleteSession,
+  };
 }
 
 async function safeUnlink(filePath) {
@@ -145,9 +156,6 @@ module.exports = {
   readEntries,
   writeEntryFile,
   entryPath,
-  getSessionPath,
-  readSession,
-  writeSession,
-  deleteSession,
+  createSessionStorage,
   safeUnlink,
 };

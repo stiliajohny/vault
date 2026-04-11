@@ -7,7 +7,7 @@ const {
   encryptWithKey,
   decryptWithKey,
   decryptLegacyEntry,
-} = require("../src/crypto-utils");
+} = require("@vault/core").cryptoUtils;
 
 test("v2 encrypt/decrypt round trip", () => {
   const dek = crypto.randomBytes(32);

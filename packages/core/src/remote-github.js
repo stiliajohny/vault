@@ -10,9 +10,9 @@ const GITHUB_API = "api.github.com";
  * @param {object} options - CLI options.
  * @returns {string} Token.
  */
-function resolveToken(options) {
+function resolveToken(options, processEnv = process.env) {
   const envVar = options["token-env"] || "GITHUB_TOKEN";
-  const token = process.env[envVar];
+  const token = processEnv[envVar];
   if (!token || typeof token !== "string" || !token.trim()) {
     throw new Error(`GitHub token required. Set ${envVar} or use --token-env <ENV_VAR>.`);
   }

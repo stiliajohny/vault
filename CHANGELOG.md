@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.0 - 2026-04-11
+
+### Added
+
+- npm workspace monorepo: `@vault/core`, `vault-cli`, `vault-vscode`.
+- Injected runtime (`cwd`, `env`, `homedir`) for config/vault resolution; programmatic `options.log` / prompt hooks for non-CLI callers.
+- VS Code extension (Explorer view, vault commands, optional `**/.env` listing).
+- GitHub Actions CI workflow (lint, test, build extension).
+
+### Changed
+
+- CLI and TUI moved under `packages/cli` and consume `@vault/core`.
+- GitHub/GitLab remote helpers accept `process.env` from the active runtime (CLI vs editor).
+
 ## 0.1.0 - 2026-02-11
 
 ### Added

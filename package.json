@@ -1,21 +1,18 @@
 {
-  "name": "vault-cli",
-  "version": "0.1.0",
-  "description": "Encrypt and restore env files from a portable vault",
-  "bin": {
-    "vault": "bin/vault.js"
-  },
+  "name": "vault-monorepo",
+  "private": true,
+  "version": "0.2.0",
+  "description": "Vault CLI, @vault/core library, and VS Code extension",
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
-    "start": "node bin/vault.js",
-    "lint": "node --check bin/vault.js && find src test -name '*.js' -print0 | xargs -0 -n1 node --check",
-    "test": "node --test"
+    "lint": "npm run lint --workspaces --if-present",
+    "test": "node --test test/*.test.js",
+    "build": "npm run build --workspaces --if-present"
   },
   "engines": {
     "node": ">=18"
   },
-  "license": "MIT",
-  "dependencies": {
-    "libsodium-wrappers": "^0.7.16",
-    "neo-blessed": "^0.2.0"
-  }
+  "license": "MIT"
 }

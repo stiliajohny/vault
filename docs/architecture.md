@@ -2,7 +2,7 @@
 
 ## Overview
 
-`vault` is a local CLI for encrypting and restoring secret files using a vault-level key model.
+`vault` is a local CLI and library for encrypting and restoring secret files using a vault-level key model. The repository is an **npm workspace** monorepo: shared logic lives in **`@vault/core`**, the **`vault-cli`** package provides the `vault` binary (including the terminal TUI), and **`vault-vscode`** is an optional editor extension that depends only on `@vault/core` (not on the CLI process).
 
 Core workflow:
 
@@ -10,17 +10,22 @@ Core workflow:
 2. `load` decrypts an entry into the current working directory.
 3. Unlock session caches a vault data key for a short TTL.
 
-## Modules
+## Packages
 
-- `bin/vault.js`: process entrypoint and top-level error handling.
-- `src/app.js`: command orchestration and user-facing control flow.
-- `src/crypto-utils.js`: encryption/decryption primitives and payload codecs.
-- `src/totp.js`: base32 + TOTP generation/verification utilities.
-- `src/storage.js`: vault manifest, encrypted entries, and session cache persistence.
-- `src/config.js`: config/session path resolution and config read logic.
-- `src/prompts.js`: terminal prompting primitives (line, hidden secret, defaulted prompt).
-- `src/entries.js`: entry naming/search/filter/format helpers.
-- `src/args.js`: minimal CLI flag parser.
+### `@vault/core`
+
+- **Runtime**: `createConfigApi(runtime)` resolves config paths, default vault, and sessions using an injected `{ cwd, env, homedir, stdinIsTTY }` (CLI uses `process`; the VS Code extension uses the workspace folder as `cwd`).
+- **Vault operations**: `createVaultContext(runtime)` exposes commands and headless APIs (`getVaultStatus`, `getEntriesList`, `loadEntryToPath`, `saveFileToVault`, push/pull helpers, etc.) with optional `options.log`, `options.promptLine`, and `options.promptSecret` for non-CLI callers.
+- **Modules**: `crypto-utils`, `totp`, `entries`, `env-parser`, `storage` (including session files under `~/.vault/sessions`), `backup`, `git-remote`, `remote-github`, `remote-gitlab`. GitHub Actions secret upload uses **libsodium** sealed boxes via `libsodium-wrappers`.
+
+### `vault-cli`
+
+- **Entry**: `packages/cli/bin/vault.js` → `packages/cli/src/run.js` (argument parsing, stdout/stderr, prompts wired into `@vault/core`).
+- **TUI**: `packages/cli/src/tui.js` uses `neo-blessed` and calls the same `@vault/core` APIs as the non-interactive commands.
+
+### `vault-vscode`
+
+- Bundled extension host code loads `@vault/core` and uses a workspace-scoped runtime. The Explorer view lists vault status, entries (when the vault exists), and discovered `**/.env` files (editor-only discovery; the CLI does not scan the tree for `.env` files).
 
 ## Data Model
 
@@ -47,6 +52,10 @@ Core workflow:
 
 ## Design Tradeoffs
 
-- Chose zero external runtime dependencies for auditability and portability.
-- Chose local file session cache for predictable CLI UX.
-- Chose PBKDF2 for broad built-in compatibility (Node stdlib only).
+- Core library is dependency-light except **libsodium-wrappers** for GitHub Actions secret encryption.
+- Local file session cache for predictable CLI UX; the extension can use the same session files when `homedir` and config paths align with the CLI.
+- PBKDF2 for broad built-in compatibility (Node `crypto`).
+
+## Publishing (npm)
+
+Publish order when releasing multiple packages: **`@vault/core` first**, then **`vault-cli`**, then **`vault-vscode`** (if publishing to a registry). Align semver according to your policy (independent versions vs lockstep).

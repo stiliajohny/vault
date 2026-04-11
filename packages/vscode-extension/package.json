@@ -1,0 +1,102 @@
+{
+  "name": "vault-vscode",
+  "displayName": "Vault",
+  "description": "Browse vault entries and workspace .env files using @vault/core",
+  "version": "0.2.0",
+  "publisher": "vault",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "configuration": {
+      "title": "Vault",
+      "properties": {
+        "vault.path": {
+          "type": "string",
+          "default": "vault",
+          "description": "Vault directory relative to the workspace folder, or absolute path."
+        }
+      }
+    },
+    "views": {
+      "explorer": [
+        {
+          "id": "vaultEntries",
+          "name": "Vault",
+          "when": "true"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "vault.refresh",
+        "title": "Vault: Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "vault.unlock",
+        "title": "Vault: Unlock"
+      },
+      {
+        "command": "vault.lock",
+        "title": "Vault: Lock"
+      },
+      {
+        "command": "vault.status",
+        "title": "Vault: Show Status"
+      },
+      {
+        "command": "vault.loadEntry",
+        "title": "Vault: Load Entry to Workspace"
+      },
+      {
+        "command": "vault.saveActiveFile",
+        "title": "Vault: Save Active File to Vault"
+      },
+      {
+        "command": "vault.deleteEntry",
+        "title": "Vault: Delete Entry"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "vault.refresh",
+          "when": "view == vaultEntries",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "vault.loadEntry",
+          "when": "view == vaultEntries && viewItem =~ /^entry-/",
+          "group": "inline"
+        },
+        {
+          "command": "vault.deleteEntry",
+          "when": "view == vaultEntries && viewItem =~ /^entry-/",
+          "group": "1_modification"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "build": "esbuild src/extension.js --bundle --platform=node --external:vscode --outfile=dist/extension.js --format=cjs",
+    "lint": "node --check src/extension.js",
+    "vscode:prepublish": "npm run build"
+  },
+  "dependencies": {
+    "@vault/core": "*"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.85.0",
+    "esbuild": "^0.24.0"
+  }
+}

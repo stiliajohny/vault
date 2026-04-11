@@ -11,9 +11,9 @@ const DEFAULT_GITLAB_BASE = "https://gitlab.com";
  * @param {object} options - CLI options.
  * @returns {string} Token.
  */
-function resolveToken(options) {
+function resolveToken(options, processEnv = process.env) {
   const envVar = options["token-env"] || "GITLAB_TOKEN";
-  const token = process.env[envVar];
+  const token = processEnv[envVar];
   if (!token || typeof token !== "string" || !token.trim()) {
     throw new Error(`GitLab token required. Set ${envVar} or use --token-env <ENV_VAR>.`);
   }
@@ -25,8 +25,8 @@ function resolveToken(options) {
  * @param {object} options - CLI options (--gitlab-url).
  * @returns {string} Base URL (no trailing slash).
  */
-function resolveBaseUrl(options) {
-  const url = options["gitlab-url"] || process.env.GITLAB_URL || DEFAULT_GITLAB_BASE;
+function resolveBaseUrl(options, processEnv = process.env) {
+  const url = options["gitlab-url"] || processEnv.GITLAB_URL || DEFAULT_GITLAB_BASE;
   const u = new URL(url);
   return `${u.protocol}//${u.host}`;
 }

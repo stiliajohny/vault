@@ -6,7 +6,7 @@ const {
   base32Encode,
   generateTotpCode,
   verifyTotpCode,
-} = require("../src/totp");
+} = require("@vault/core").totp;
 
 test("base32 round-trip", () => {
   const src = Buffer.from("vault-test-seed", "utf8");

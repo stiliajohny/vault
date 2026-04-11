@@ -35,6 +35,10 @@ This repository currently supports the latest `main` branch state.
 - Treat session cache files under `~/.vault/sessions/` as sensitive local artifacts.
 - Prefer short unlock TTLs on shared machines.
 
+### VS Code extension
+
+The optional editor extension runs in the VS Code extension host with the same privileges as other extensions. Passphrases and TOTP codes are collected via editor input dialogs; they are not written to the output channel by design. The extension uses `@vault/core` directly (no shell-out to the CLI). Treat the workspace and extension host as trusted: a malicious workspace or extension can still exfiltrate data through ordinary editor APIs.
+
 ## Reporting Security Issues
 
 Please open a private report to the maintainer rather than posting a public issue with exploit details.
