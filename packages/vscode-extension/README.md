@@ -1,14 +1,34 @@
 # Vault (VS Code extension)
 
-Browse vault status and entries, run unlock/lock/load/save flows, and list workspace `.env` files. Right‑click or use inline actions on a listed `.env` to **open** it or **save (encrypt) it to the vault**; use vault entries to **load (decrypt) to the workspace**. Uses the shared `@vault/core` library (bundled into the extension; no separate CLI install required).
+Browse vault status, **workspace env files**, and **vault entries** from the **Vault** side bar (Activity Bar). Uses the shared `@vault/core` library (bundled into the extension; no separate CLI install required).
+
+## Tree layout
+
+- **Status** — initialized / locked / unlocked.
+- **Workspace env files** — plaintext files matching `**/.env*` (up to 100 matches, `node_modules` excluded). Files whose names end in `.env.enc.json` are omitted (ciphertext blobs, not editable env text in this list).
+- **Vault entries (encrypted)** — entries stored under your vault directory as `*.env.enc.json`.
+
+### Linking plaintext to entries
+
+When you save a file into the vault, `@vault/core` records **basename** and **parent folder name** (`sourceFile` / `sourceDir`). The tree uses that to show:
+
+- On a workspace file: `vault: <entryName>` when a matching entry exists, or `no vault entry`.
+- On a vault entry: `plaintext in workspace` when a workspace file matches the same metadata, or a short `from folder/file` hint when not.
+
+If two different paths share the same parent folder name and filename, pairing can be ambiguous (same limitation as metadata-only matching).
+
+## Actions
+
+- **Encrypt:** right‑click a workspace env row → **Encrypt env file to vault**, or run **Vault: Encrypt env file to vault** from the Command Palette (Quick Pick if nothing is selected). If an entry name already exists, you can confirm **Overwrite**.
+- **Decrypt / load:** right‑click a vault entry → **Load entry (decrypt to workspace)**, or run **Vault: Load entry (decrypt to workspace)** from the Command Palette to pick an entry.
+- **Open:** click a workspace env row or use **Vault: Open env file** — opens the file in the editor.
+- **Unlock / Lock / Refresh** — view title bar.
 
 ## Where is the panel?
 
-After install, click the **Vault** icon in the **left Activity Bar** (same strip as Explorer, Search, Source Control). The tree opens in the side panel. You need a **folder/workspace open** for paths and `vault.path` to resolve sensibly.
+After install, click the **Vault** icon in the **left Activity Bar**. You need a **folder/workspace open** for paths and `vault.path` to resolve sensibly.
 
 ## Install from a VSIX
-
-The standard format Visual Studio Code accepts is a **`.vsix`** file produced by [`@vscode/vsce`](https://github.com/microsoft/vscode-vsce).
 
 From the monorepo root:
 
@@ -17,12 +37,13 @@ npm install
 npm run package -w vault-vscode
 ```
 
-This runs `vsce package` with bundled dependencies only and writes `packages/vscode-extension/vault-vscode-<version>.vsix`.
+Install in VS Code: Extensions → `…` → **Install from VSIX…**, or:
 
-Install in VS Code:
+```bash
+code --install-extension packages/vscode-extension/vault-vscode-0.2.3.vsix
+```
 
-- **CLI:** `code --install-extension packages/vscode-extension/vault-vscode-0.2.2.vsix` (adjust version in the filename), or  
-- **UI:** Extensions view → `…` → **Install from VSIX…**
+(Adjust the filename to match `version` in `packages/vscode-extension/package.json`.)
 
 ## Settings
 
@@ -30,4 +51,4 @@ Install in VS Code:
 
 ## Build
 
-`vscode:prepublish` runs `esbuild` to produce `dist/extension.js`. Publishing or packaging via `vsce` triggers that script automatically.
+`vscode:prepublish` runs `esbuild` to produce `dist/extension.js`. Packaging with `vsce` runs that automatically.

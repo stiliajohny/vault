@@ -2,7 +2,7 @@
   "name": "vault-vscode",
   "displayName": "Vault",
   "description": "Browse vault entries and workspace .env files using @vault/core",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "publisher": "vault",
   "license": "MIT",
   "keywords": [
@@ -25,7 +25,7 @@
     "onCommand:vault.status",
     "onCommand:vault.loadEntry",
     "onCommand:vault.saveActiveFile",
-    "onCommand:vault.saveEnvFileToVault",
+    "onCommand:vault.encryptFile",
     "onCommand:vault.openEnvFile",
     "onCommand:vault.deleteEntry"
   ],
@@ -37,7 +37,7 @@
         "vault.path": {
           "type": "string",
           "default": "vault",
-          "description": "Vault directory relative to the workspace folder, or absolute path."
+          "description": "Vault directory relative to the workspace folder, or an absolute path."
         }
       }
     },
@@ -89,13 +89,13 @@
         "title": "Vault: Save active file to vault (encrypt)"
       },
       {
-        "command": "vault.saveEnvFileToVault",
-        "title": "Vault: Save this .env to vault (encrypt)",
+        "command": "vault.encryptFile",
+        "title": "Vault: Encrypt env file to vault",
         "icon": "$(lock)"
       },
       {
         "command": "vault.openEnvFile",
-        "title": "Vault: Open .env file",
+        "title": "Vault: Open env file",
         "icon": "$(file)"
       },
       {
@@ -124,28 +124,23 @@
       "view/item/context": [
         {
           "command": "vault.loadEntry",
-          "when": "view == vaultEntries && viewItem =~ /^entry-/",
+          "when": "view == vaultEntries && viewItem =~ /^vaultEntry$/",
           "group": "inline"
         },
         {
           "command": "vault.deleteEntry",
-          "when": "view == vaultEntries && viewItem =~ /^entry-/",
+          "when": "view == vaultEntries && viewItem =~ /^vaultEntry$/",
           "group": "1_modification"
         },
         {
-          "command": "vault.saveEnvFileToVault",
-          "when": "view == vaultEntries && viewItem == envfile",
+          "command": "vault.encryptFile",
+          "when": "view == vaultEntries && viewItem =~ /^envPlain$/",
           "group": "inline"
         },
         {
           "command": "vault.openEnvFile",
-          "when": "view == vaultEntries && viewItem == envfile",
+          "when": "view == vaultEntries && viewItem =~ /^envPlain$/",
           "group": "1_open"
-        },
-        {
-          "command": "vault.saveEnvFileToVault",
-          "when": "view == vaultEntries && viewItem == envfile",
-          "group": "2_vault"
         }
       ]
     }

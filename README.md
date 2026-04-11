@@ -19,7 +19,7 @@ Many developers remove inactive repos to keep machines clean, then lose time rec
 
 - `packages/core` — **`@vault/core`** (library used by CLI and editor).
 - `packages/cli` — **`vault-cli`** (`vault` binary, TUI, prompts).
-- `packages/vscode-extension` — **`vault-vscode`** (Explorer view, commands; uses `@vault/core` only).
+- `packages/vscode-extension` — **`vault-vscode`** (Activity Bar view, commands; uses `@vault/core` only).
 
 ## Install (CLI)
 
@@ -70,7 +70,7 @@ Requires a TTY.
 
 ## VS Code extension
 
-The `vault-vscode` workspace package adds a **Vault** icon to the **Activity Bar** (left strip) with a side panel for vault status/entries and workspace `**/.env` discovery. From the tree you can open a listed `.env`, save it into the vault (encrypt), or load a vault entry into the workspace (decrypt), plus unlock/lock from the view title. Open a folder/workspace so the vault path resolves.
+The `vault-vscode` workspace package adds a **Vault** icon to the **Activity Bar** (left strip) with a tree: **Workspace env files** (plaintext `**/.env*`, excluding `*.env.enc.json`) and **Vault entries (encrypted)**, with short labels that link plaintext rows to vault metadata when possible. Encrypt from a file row or the command palette; load (decrypt) from an entry row or the palette. Open a folder/workspace so the vault path resolves.
 
 VS Code installs extensions from a **`.vsix`** archive (ZIP with `extension.vsixmanifest`, `extension/package.json`, and your `main` bundle). This repo builds that format with **`@vscode/vsce`**:
 
@@ -82,7 +82,7 @@ npm run package:ext
 This writes `packages/vscode-extension/vault-vscode-<version>.vsix`. Install it with **Install from VSIX…** in the Extensions view, or:
 
 ```bash
-code --install-extension packages/vscode-extension/vault-vscode-0.2.2.vsix
+code --install-extension packages/vscode-extension/vault-vscode-0.2.3.vsix
 ```
 
 (Adjust the filename to match the version in `packages/vscode-extension/package.json`.)

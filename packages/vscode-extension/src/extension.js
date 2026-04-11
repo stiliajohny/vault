@@ -5,6 +5,8 @@ const os = require("node:os");
 const vscode = require("vscode");
 const vaultCore = require("@vault/core");
 
+/** @typedef {'status' | 'section' | 'envFile' | 'vaultEntry' | 'message'} VaultItemKind */
+
 /**
  * Build a vault runtime for the current VS Code workspace (logical cwd = first workspace folder).
  * @param {vscode.ExtensionContext} context
@@ -37,6 +39,117 @@ function resolveVaultDirPath(context) {
 }
 
 /**
+ * Discover workspace env-like files (plaintext candidates). Excludes `*.env.enc.json` ciphertext files.
+ * @param {vscode.ExtensionContext} context
+ * @param {string} fileExt
+ * @returns {Promise<vscode.Uri[]>}
+ */
+async function findWorkspaceEnvUris(context, fileExt) {
+  const folder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
+  if (!folder) {
+    return [];
+  }
+  const uris = await vscode.workspace.findFiles(
+    new vscode.RelativePattern(folder, "**/.env*"),
+    "**/node_modules/**",
+    100
+  );
+  return uris.filter((u) => !u.fsPath.endsWith(fileExt));
+}
+
+/**
+ * Pair vault entry payload to a workspace file path (basename + parent basename only; see @vault/core save metadata).
+ * @param {{ sourceFile?: string, sourceDir?: string }} payload
+ * @param {string} fsPath
+ * @returns {boolean}
+ */
+function entryPayloadMatchesPath(payload, fsPath) {
+  if (!payload || !payload.sourceFile || !payload.sourceDir) {
+    return false;
+  }
+  return (
+    path.basename(fsPath) === payload.sourceFile &&
+    path.basename(path.dirname(fsPath)) === payload.sourceDir
+  );
+}
+
+/**
+ * Find the vault entry whose saved metadata matches this file path.
+ * @param {Array<{ name: string, payload: object }>} entries
+ * @param {string} fsPath
+ * @returns {{ name: string, payload: object } | undefined}
+ */
+function findEntryForPath(entries, fsPath) {
+  return entries.find((e) => e.payload && entryPayloadMatchesPath(e.payload, fsPath));
+}
+
+/**
+ * Whether some workspace env URI corresponds to this vault entry metadata.
+ * @param {vscode.Uri[]} envUris
+ * @param {{ payload: object }} entry
+ * @returns {boolean}
+ */
+function entryHasPlaintextInWorkspace(envUris, entry) {
+  if (!entry.payload) {
+    return false;
+  }
+  return envUris.some((uri) => entryPayloadMatchesPath(entry.payload, uri.fsPath));
+}
+
+/**
+ * @param {object} payload
+ * @returns {string}
+ */
+function formatPayloadHint(payload) {
+  if (payload && payload.sourceDir && payload.sourceFile) {
+    return `${payload.sourceDir}/${payload.sourceFile}`;
+  }
+  return "";
+}
+
+/**
+ * @param {vscode.ExtensionContext} context
+ * @returns {Promise<{
+ *   vaultDir: string,
+ *   fetchError: Error | null,
+ *   status: { initialized: boolean, unlocked: boolean, hasTotp?: boolean } | null,
+ *   entries: Array<{ name: string, path: string, payload: object }>,
+ *   envUris: vscode.Uri[],
+ * }>}
+ */
+async function discoverVaultTreeData(context) {
+  const FILE_EXT = vaultCore.constants.FILE_EXT;
+  const vaultDir = resolveVaultDirPath(context);
+  const rt = runtimeForWorkspace(context);
+  const ctx = vaultCore.createVaultContext(rt);
+  /** @type {Error | null} */
+  let fetchError = null;
+  /** @type {{ initialized: boolean, unlocked: boolean } | null} */
+  let status = null;
+  /** @type {Array<{ name: string, path: string, payload: object }>} */
+  let entries = [];
+
+  try {
+    status = await ctx.getVaultStatus(vaultDir);
+    if (status.initialized) {
+      entries = await ctx.getEntriesList(vaultDir);
+    }
+  } catch (err) {
+    fetchError = err instanceof Error ? err : new Error(String(err));
+  }
+
+  const envUris = await findWorkspaceEnvUris(context, FILE_EXT);
+
+  return {
+    vaultDir,
+    fetchError,
+    status,
+    entries,
+    envUris,
+  };
+}
+
+/**
  * @param {vscode.ExtensionContext} context
  */
 function activate(context) {
@@ -51,7 +164,7 @@ function activate(context) {
     vscode.commands.registerCommand("vault.status", () => showStatus(context, output)),
     vscode.commands.registerCommand("vault.loadEntry", (item) => loadEntry(context, output, item)),
     vscode.commands.registerCommand("vault.saveActiveFile", () => saveActiveFile(context, output)),
-    vscode.commands.registerCommand("vault.saveEnvFileToVault", (item) => saveEnvFileToVault(context, output, item)),
+    vscode.commands.registerCommand("vault.encryptFile", (item) => encryptFile(context, output, item)),
     vscode.commands.registerCommand("vault.openEnvFile", (item) => openEnvFile(item)),
     vscode.commands.registerCommand("vault.deleteEntry", (item) => deleteEntry(context, output, item))
   );
@@ -62,11 +175,18 @@ function activate(context) {
     }
   });
 
-  const watcher = vscode.workspace.createFileSystemWatcher("**/{vault,.env}*/**");
-  watcher.onDidChange(() => tree.refresh());
-  watcher.onDidCreate(() => tree.refresh());
-  watcher.onDidDelete(() => tree.refresh());
-  context.subscriptions.push(watcher, output);
+  const folder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
+  if (folder) {
+    const wEnv = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, "**/.env*"));
+    const wVault = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(folder, "**/vault/**"));
+    for (const w of [wEnv, wVault]) {
+      w.onDidChange(() => tree.refresh());
+      w.onDidCreate(() => tree.refresh());
+      w.onDidDelete(() => tree.refresh());
+      context.subscriptions.push(w);
+    }
+  }
+  context.subscriptions.push(output);
 }
 
 /**
@@ -82,9 +202,12 @@ class VaultTreeProvider {
     this.output = output;
     this._onDidChange = new vscode.EventEmitter();
     this.onDidChangeTreeData = this._onDidChange.event;
+    /** @type {Awaited<ReturnType<typeof discoverVaultTreeData>> | null} */
+    this._data = null;
   }
 
   refresh() {
+    this._data = null;
     this._onDidChange.fire();
   }
 
@@ -100,103 +223,267 @@ class VaultTreeProvider {
    * @returns {Promise<VaultTreeItem[]>}
    */
   async getChildren(element) {
-    if (element) {
-      return [];
+    if (!this._data) {
+      try {
+        this._data = await discoverVaultTreeData(this.context);
+      } catch (err) {
+        this.output.appendLine(String(err && err.message ? err.message : err));
+        this._data = {
+          vaultDir: resolveVaultDirPath(this.context),
+          fetchError: err instanceof Error ? err : new Error(String(err)),
+          status: null,
+          entries: [],
+          envUris: [],
+        };
+      }
     }
-    const vaultDir = resolveVaultDirPath(this.context);
-    const rt = runtimeForWorkspace(this.context);
-    const ctx = vaultCore.createVaultContext(rt);
+
+    const data = this._data;
+    if (!element) {
+      return this.getRootChildren(data);
+    }
+    if (element.kind === "section" && element.sectionId === "workspace") {
+      return this.getWorkspaceEnvChildren(data);
+    }
+    if (element.kind === "section" && element.sectionId === "vault") {
+      return this.getVaultEntryChildren(data);
+    }
+    return [];
+  }
+
+  /**
+   * @param {Awaited<ReturnType<typeof discoverVaultTreeData>>} data
+   * @returns {VaultTreeItem[]}
+   */
+  getRootChildren(data) {
     const items = [];
 
-    try {
-      const status = await ctx.getVaultStatus(vaultDir);
+    if (data.fetchError) {
       items.push(
-        new VaultTreeItem(
-          `status: ${status.initialized ? (status.unlocked ? "unlocked" : "locked") : "not initialized"}`,
-          vscode.TreeItemCollapsibleState.None,
-          "status"
-        )
-      );
-
-      if (status.initialized) {
-        const entries = await ctx.getEntriesList(vaultDir);
-        for (const e of entries) {
-          items.push(
-            new VaultTreeItem(
-              e.name,
-              vscode.TreeItemCollapsibleState.None,
-              `entry-${e.name}`,
-              e.name
-            )
-          );
-        }
-      }
-    } catch (err) {
-      this.output.appendLine(String(err && err.message ? err.message : err));
-      items.push(
-        new VaultTreeItem(
-          `Error: ${err && err.message ? err.message : err}`,
-          vscode.TreeItemCollapsibleState.None,
-          "error"
+        VaultTreeItem.message(
+          `Error: ${data.fetchError.message}`,
+          "Vault could not read vault status or entries. Check vault.path and permissions."
         )
       );
     }
 
-    const envUris = await vscode.workspace.findFiles(
-      "**/.env",
-      "**/node_modules/**",
-      50
+    const st = data.status;
+    const statusText = st
+      ? `status: ${st.initialized ? (st.unlocked ? "unlocked" : "locked") : "not initialized"}`
+      : "status: unknown";
+    items.push(VaultTreeItem.statusRow(statusText, data.fetchError ? String(data.fetchError.message) : statusText));
+
+    items.push(
+      new VaultTreeItem({
+        kind: "section",
+        sectionId: "workspace",
+        label: "Workspace env files",
+        collapsibleState: vscode.TreeItemCollapsibleState.Expanded,
+        contextValue: "section-workspace",
+        tooltip: "Plaintext .env* files in the workspace (excluding *.env.enc.json).",
+      })
     );
-    for (const uri of envUris) {
-      const rel = vscode.workspace.asRelativePath(uri);
-      items.push(
-        new VaultTreeItem(
-          `.env: ${rel}`,
-          vscode.TreeItemCollapsibleState.None,
-          "envfile",
-          undefined,
-          uri
-        )
-      );
-    }
+
+    items.push(
+      new VaultTreeItem({
+        kind: "section",
+        sectionId: "vault",
+        label: "Vault entries (encrypted)",
+        collapsibleState: vscode.TreeItemCollapsibleState.Expanded,
+        contextValue: "section-vault",
+        tooltip: "Encrypted entries stored under the vault directory.",
+      })
+    );
 
     return items;
+  }
+
+  /**
+   * @param {Awaited<ReturnType<typeof discoverVaultTreeData>>} data
+   * @returns {VaultTreeItem[]}
+   */
+  getWorkspaceEnvChildren(data) {
+    if (data.envUris.length === 0) {
+      return [
+        VaultTreeItem.message(
+          "No .env* files found",
+          "Open a folder and add files matching **/.env* (node_modules excluded)."
+        ),
+      ];
+    }
+    return data.envUris.map((uri) => {
+      const rel = vscode.workspace.asRelativePath(uri);
+      const paired = findEntryForPath(data.entries, uri.fsPath);
+      const description = paired ? `vault: ${paired.name}` : "no vault entry";
+      const label = rel;
+      return VaultTreeItem.envFile({
+        label,
+        description,
+        uri,
+        tooltip: [
+          uri.fsPath,
+          paired
+            ? `Linked vault entry: ${paired.name} (metadata: ${formatPayloadHint(paired.payload)})`
+            : "No vault entry matches basename + parent folder name metadata.",
+        ].join("\n"),
+      });
+    });
+  }
+
+  /**
+   * @param {Awaited<ReturnType<typeof discoverVaultTreeData>>} data
+   * @returns {VaultTreeItem[]}
+   */
+  getVaultEntryChildren(data) {
+    const st = data.status;
+    if (!st || !st.initialized) {
+      return [VaultTreeItem.message("Vault not initialized", "Create or open a vault (e.g. CLI vault save) first.")];
+    }
+    if (data.entries.length === 0) {
+      return [VaultTreeItem.message("No entries", "Save a plaintext env file into the vault to create an entry.")];
+    }
+    return data.entries.map((e) => {
+      const hint = formatPayloadHint(e.payload);
+      const hasPlain = entryHasPlaintextInWorkspace(data.envUris, e);
+      const description = hasPlain ? "plaintext in workspace" : hint || "encrypted";
+      const tooltipLines = [
+        `Entry: ${e.name}`,
+        e.path,
+        hint ? `Saved from: ${hint}` : "",
+        hasPlain ? "A matching workspace .env* file exists (basename + parent folder)." : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      return VaultTreeItem.vaultEntry({
+        label: e.name,
+        description,
+        entryName: e.name,
+        tooltip: tooltipLines,
+      });
+    });
   }
 }
 
 class VaultTreeItem extends vscode.TreeItem {
   /**
-   * @param {string} label
-   * @param {vscode.TreeItemCollapsibleState} collapsibleState
-   * @param {string} contextValue
-   * @param {string} [entryName]
-   * @param {vscode.Uri} [envUri]
+   * @param {object} opts
+   * @param {VaultItemKind} opts.kind
+   * @param {string} opts.label
+   * @param {vscode.TreeItemCollapsibleState} [opts.collapsibleState]
+   * @param {string} [opts.contextValue]
+   * @param {'workspace' | 'vault'} [opts.sectionId]
+   * @param {string} [opts.entryName]
+   * @param {vscode.Uri} [opts.envUri]
+   * @param {string} [opts.description]
+   * @param {string} [opts.tooltip]
    */
-  constructor(label, collapsibleState, contextValue, entryName, envUri) {
-    super(label, collapsibleState);
-    this.contextValue = contextValue;
-    this.entryName = entryName;
-    this.envUri = envUri;
-    if (envUri) {
-      this.resourceUri = envUri;
+  constructor(opts) {
+    super(opts.label, opts.collapsibleState ?? vscode.TreeItemCollapsibleState.None);
+    this.kind = opts.kind;
+    this.sectionId = opts.sectionId;
+    this.entryName = opts.entryName;
+    this.envUri = opts.envUri;
+    if (opts.contextValue) {
+      this.contextValue = opts.contextValue;
+    }
+    if (opts.description) {
+      this.description = opts.description;
+    }
+    if (opts.tooltip) {
+      this.tooltip = opts.tooltip;
+    }
+    if (opts.envUri) {
+      this.resourceUri = opts.envUri;
       this.command = {
         command: "vault.openEnvFile",
         title: "Open file",
-        arguments: [envUri.fsPath],
+        arguments: [this],
       };
     }
+    if (opts.kind === "envFile") {
+      this.iconPath = new vscode.ThemeIcon("unlock");
+    }
+    if (opts.kind === "vaultEntry") {
+      this.iconPath = new vscode.ThemeIcon("lock");
+    }
+  }
+
+  /**
+   * @param {string} text
+   * @param {string} tooltip
+   * @returns {VaultTreeItem}
+   */
+  static message(text, tooltip) {
+    return new VaultTreeItem({
+      kind: "message",
+      label: text,
+      contextValue: "message",
+      tooltip,
+    });
+  }
+
+  /**
+   * @param {string} label
+   * @param {string} tooltip
+   * @returns {VaultTreeItem}
+   */
+  static statusRow(label, tooltip) {
+    return new VaultTreeItem({
+      kind: "status",
+      label,
+      contextValue: "status",
+      tooltip,
+    });
+  }
+
+  /**
+   * @param {object} p
+   * @param {string} p.label
+   * @param {string} p.description
+   * @param {vscode.Uri} p.uri
+   * @param {string} p.tooltip
+   * @returns {VaultTreeItem}
+   */
+  static envFile(p) {
+    return new VaultTreeItem({
+      kind: "envFile",
+      label: p.label,
+      description: p.description,
+      envUri: p.uri,
+      tooltip: p.tooltip,
+      contextValue: "envPlain",
+    });
+  }
+
+  /**
+   * @param {object} p
+   * @param {string} p.label
+   * @param {string} p.description
+   * @param {string} p.entryName
+   * @param {string} p.tooltip
+   * @returns {VaultTreeItem}
+   */
+  static vaultEntry(p) {
+    return new VaultTreeItem({
+      kind: "vaultEntry",
+      label: p.label,
+      description: p.description,
+      entryName: p.entryName,
+      tooltip: p.tooltip,
+      contextValue: "vaultEntry",
+    });
   }
 }
 
 /**
- * Open a workspace .env in the editor (tree click or context menu).
+ * Open a workspace env file in the editor.
  * @param {VaultTreeItem | string | undefined} itemOrPath
  * @returns {Promise<void>}
  */
 async function openEnvFile(itemOrPath) {
   const uri = resolveEnvUri(itemOrPath);
   if (!uri) {
-    vscode.window.showWarningMessage("Select a workspace .env file in the Vault tree.");
+    vscode.window.showWarningMessage("Select a workspace env file in the Vault tree.");
     return;
   }
   const doc = await vscode.workspace.openTextDocument(uri);
@@ -257,6 +544,7 @@ async function unlockVault(context, output) {
     });
     output.appendLine("Vault unlocked.");
     vscode.window.showInformationMessage("Vault unlocked.");
+    await vscode.commands.executeCommand("vault.refresh");
   } catch (err) {
     output.appendLine(String(err && err.message ? err.message : err));
     vscode.window.showErrorMessage(String(err && err.message ? err.message : err));
@@ -273,6 +561,7 @@ async function lockVault(context, output) {
     await makeCtx(context).lockVault(vaultDir);
     output.appendLine("Vault locked.");
     vscode.window.showInformationMessage("Vault locked.");
+    await vscode.commands.executeCommand("vault.refresh");
   } catch (err) {
     output.appendLine(String(err && err.message ? err.message : err));
     vscode.window.showErrorMessage(String(err && err.message ? err.message : err));
@@ -297,27 +586,67 @@ async function showStatus(context, output) {
 }
 
 /**
+ * Load vault entry to workspace (decrypt). With no argument, shows a Quick Pick of entries.
  * @param {vscode.ExtensionContext} context
  * @param {vscode.OutputChannel} output
  * @param {VaultTreeItem | undefined} item
+ * @returns {Promise<void>}
  */
 async function loadEntry(context, output, item) {
-  const name = item && item.entryName;
-  if (!name) {
-    vscode.window.showWarningMessage("Select a vault entry.");
-    return;
+  const vaultDir = resolveVaultDirPath(context);
+  const ctx = makeCtx(context);
+  let entryName = item && item.entryName;
+
+  if (!entryName) {
+    const st = await ctx.getVaultStatus(vaultDir);
+    if (!st.initialized) {
+      vscode.window.showWarningMessage("Vault is not initialized.");
+      return;
+    }
+    const entries = await ctx.getEntriesList(vaultDir);
+    if (entries.length === 0) {
+      vscode.window.showWarningMessage("No vault entries.");
+      return;
+    }
+    const picked = await vscode.window.showQuickPick(
+      entries.map((e) => {
+        const hint = formatPayloadHint(e.payload);
+        return {
+          label: e.name,
+          description: hint || undefined,
+          entryName: e.name,
+        };
+      }),
+      { placeHolder: "Pick a vault entry to load (decrypt) into the workspace" }
+    );
+    if (!picked) {
+      return;
+    }
+    entryName = picked.entryName;
   }
+
+  await loadEntryByName(context, output, entryName);
+}
+
+/**
+ * @param {vscode.ExtensionContext} context
+ * @param {vscode.OutputChannel} output
+ * @param {string} entryName
+ * @returns {Promise<void>}
+ */
+async function loadEntryByName(context, output, entryName) {
   const vaultDir = resolveVaultDirPath(context);
   const rt = runtimeForWorkspace(context);
   const ctx = makeCtx(context);
   try {
     const entries = await ctx.getEntriesList(vaultDir);
-    const found = entries.find((e) => e.name === name);
+    const found = entries.find((e) => e.name === entryName);
     const targetName = found && found.payload && found.payload.sourceFile ? found.payload.sourceFile : ".env";
     const targetPath = vaultCore.resolvePathUnderBase(rt.cwd, targetName);
-    await ctx.loadEntryToPath(vaultDir, name, targetPath, { force: true, silent: true });
-    output.appendLine(`Loaded ${name} → ${targetPath}`);
-    vscode.window.showInformationMessage(`Loaded ${name}`);
+    await ctx.loadEntryToPath(vaultDir, entryName, targetPath, { force: true, silent: true });
+    output.appendLine(`Loaded ${entryName} → ${targetPath}`);
+    vscode.window.showInformationMessage(`Loaded ${entryName}`);
+    await vscode.commands.executeCommand("vault.refresh");
   } catch (err) {
     output.appendLine(String(err && err.message ? err.message : err));
     vscode.window.showErrorMessage(String(err && err.message ? err.message : err));
@@ -338,19 +667,39 @@ async function saveActiveFile(context, output) {
 }
 
 /**
- * Encrypt a workspace file into the vault (from a tree item).
+ * Encrypt a workspace file into the vault. From the palette (no argument), Quick Pick a file.
  * @param {vscode.ExtensionContext} context
  * @param {vscode.OutputChannel} output
- * @param {VaultTreeItem | undefined} item
+ * @param {VaultTreeItem | vscode.Uri | undefined} item
  * @returns {Promise<void>}
  */
-async function saveEnvFileToVault(context, output, item) {
-  const uri = item && item.envUri;
-  if (!uri) {
-    vscode.window.showWarningMessage("Right-click a listed .env file, or use Save Active File to Vault.");
-    return;
+async function encryptFile(context, output, item) {
+  let fsPath;
+  if (vscode.Uri.isUri(item)) {
+    fsPath = item.fsPath;
+  } else if (item && item.envUri) {
+    fsPath = item.envUri.fsPath;
+  } else {
+    const FILE_EXT = vaultCore.constants.FILE_EXT;
+    const uris = await findWorkspaceEnvUris(context, FILE_EXT);
+    if (uris.length === 0) {
+      vscode.window.showWarningMessage("No workspace .env* files found.");
+      return;
+    }
+    const picked = await vscode.window.showQuickPick(
+      uris.map((uri) => ({
+        label: vscode.workspace.asRelativePath(uri),
+        description: uri.fsPath,
+        uri,
+      })),
+      { placeHolder: "Pick a file to encrypt into the vault" }
+    );
+    if (!picked) {
+      return;
+    }
+    fsPath = picked.uri.fsPath;
   }
-  await saveFilePathToVault(context, output, uri.fsPath);
+  await saveFilePathToVault(context, output, fsPath);
 }
 
 /**
@@ -376,9 +725,35 @@ async function saveFilePathToVault(context, output, fsPath) {
     });
     output.appendLine(`Saved ${entryName} from ${fsPath}`);
     vscode.window.showInformationMessage(`Encrypted and saved as “${entryName}” in vault`);
+    await vscode.commands.executeCommand("vault.refresh");
   } catch (err) {
-    output.appendLine(String(err && err.message ? err.message : err));
-    vscode.window.showErrorMessage(String(err && err.message ? err.message : err));
+    const msg = String(err && err.message ? err.message : err);
+    if (msg.includes("already exists") || msg.toLowerCase().includes("force")) {
+      const confirm = await vscode.window.showWarningMessage(
+        `Vault entry "${entryName}" already exists. Overwrite?`,
+        { modal: true },
+        "Overwrite"
+      );
+      if (confirm !== "Overwrite") {
+        return;
+      }
+      try {
+        await ctx.saveFileToVault(vaultDir, fsPath, entryName, {
+          silent: true,
+          force: true,
+          remove: false,
+        });
+        output.appendLine(`Saved ${entryName} from ${fsPath} (overwrite)`);
+        vscode.window.showInformationMessage(`Encrypted and overwrote “${entryName}” in vault`);
+        await vscode.commands.executeCommand("vault.refresh");
+      } catch (err2) {
+        output.appendLine(String(err2 && err2.message ? err2.message : err2));
+        vscode.window.showErrorMessage(String(err2 && err2.message ? err2.message : err2));
+      }
+      return;
+    }
+    output.appendLine(msg);
+    vscode.window.showErrorMessage(msg);
   }
 }
 
@@ -390,6 +765,7 @@ async function saveFilePathToVault(context, output, fsPath) {
 async function deleteEntry(context, output, item) {
   const name = item && item.entryName;
   if (!name) {
+    vscode.window.showWarningMessage("Select a vault entry.");
     return;
   }
   const confirm = await vscode.window.showWarningMessage(`Delete vault entry "${name}"?`, { modal: true }, "Delete");
@@ -401,6 +777,7 @@ async function deleteEntry(context, output, item) {
     await makeCtx(context).deleteEntryByName(vaultDir, name);
     output.appendLine(`Deleted ${name}`);
     vscode.window.showInformationMessage(`Deleted ${name}`);
+    await vscode.commands.executeCommand("vault.refresh");
   } catch (err) {
     output.appendLine(String(err && err.message ? err.message : err));
     vscode.window.showErrorMessage(String(err && err.message ? err.message : err));
