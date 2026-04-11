@@ -26,6 +26,7 @@
     "onCommand:vault.loadEntry",
     "onCommand:vault.saveActiveFile",
     "onCommand:vault.encryptFile",
+    "onCommand:vault.createVault",
     "onCommand:vault.openEnvFile",
     "onCommand:vault.deleteEntry"
   ],
@@ -37,7 +38,7 @@
         "vault.path": {
           "type": "string",
           "default": "vault",
-          "description": "Vault directory relative to the workspace folder, or an absolute path."
+          "description": "Vault directory relative to the workspace folder, or absolute path."
         }
       }
     },
@@ -66,6 +67,16 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "vault.createVault",
+        "title": "Vault: Create vault (encrypt first file)",
+        "icon": "$(add)"
+      },
+      {
+        "command": "vault.encryptFile",
+        "title": "Vault: Encrypt file to vault",
+        "icon": "$(lock-small)"
+      },
+      {
         "command": "vault.unlock",
         "title": "Vault: Unlock",
         "icon": "$(unlock)"
@@ -89,11 +100,6 @@
         "title": "Vault: Save active file to vault (encrypt)"
       },
       {
-        "command": "vault.encryptFile",
-        "title": "Vault: Encrypt env file to vault",
-        "icon": "$(lock)"
-      },
-      {
         "command": "vault.openEnvFile",
         "title": "Vault: Open env file",
         "icon": "$(file)"
@@ -106,41 +112,71 @@
     "menus": {
       "view/title": [
         {
-          "command": "vault.refresh",
-          "when": "view == vaultEntries",
-          "group": "navigation@3"
+          "command": "vault.createVault",
+          "when": "view == vaultEntries && vault:notInitialized",
+          "group": "navigation@0"
         },
         {
           "command": "vault.unlock",
-          "when": "view == vaultEntries",
+          "when": "view == vaultEntries && vault:initialized",
           "group": "navigation@1"
         },
         {
           "command": "vault.lock",
-          "when": "view == vaultEntries",
+          "when": "view == vaultEntries && vault:initialized",
           "group": "navigation@2"
+        },
+        {
+          "command": "vault.refresh",
+          "when": "view == vaultEntries",
+          "group": "navigation@3"
         }
       ],
       "view/item/context": [
         {
           "command": "vault.loadEntry",
-          "when": "view == vaultEntries && viewItem =~ /^vaultEntry$/",
+          "when": "view == vaultEntries && viewItem == vaultEntry",
           "group": "inline"
         },
         {
           "command": "vault.deleteEntry",
-          "when": "view == vaultEntries && viewItem =~ /^vaultEntry$/",
+          "when": "view == vaultEntries && viewItem == vaultEntry",
           "group": "1_modification"
         },
         {
           "command": "vault.encryptFile",
-          "when": "view == vaultEntries && viewItem =~ /^envPlain$/",
+          "when": "view == vaultEntries && viewItem == envPlain",
           "group": "inline"
         },
         {
           "command": "vault.openEnvFile",
-          "when": "view == vaultEntries && viewItem =~ /^envPlain$/",
+          "when": "view == vaultEntries && viewItem == envPlain",
           "group": "1_open"
+        },
+        {
+          "command": "vault.encryptFile",
+          "when": "view == vaultEntries && viewItem == envPlain",
+          "group": "2_encrypt"
+        },
+        {
+          "command": "vault.createVault",
+          "when": "view == vaultEntries && viewItem == vaultUninit",
+          "group": "inline"
+        },
+        {
+          "command": "vault.createVault",
+          "when": "view == vaultEntries && viewItem == vaultUninit",
+          "group": "1_vault"
+        },
+        {
+          "command": "vault.createVault",
+          "when": "view == vaultEntries && viewItem == vaultOnboarding",
+          "group": "inline"
+        },
+        {
+          "command": "vault.createVault",
+          "when": "view == vaultEntries && viewItem == vaultOnboarding",
+          "group": "1_vault"
         }
       ]
     }

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.3 - 2026-04-11
+
+### Added
+
+- VS Code: when the vault has no manifest, the tree shows **Create vault** onboarding (clickable status + hint row), a **Create vault (encrypt first file)** toolbar button, and **Unlock/Lock** only after initialization. **Encrypt file** / **Create vault** opens a file dialog if no `.env*` files exist in the workspace.
+
+### Fixed
+
+- VS Code: first-time **save to vault** from the editor supplies `promptSecret` / `promptLine` and uses **passphrase-only** creation (`noTotp`) so initialization works without a TTY (use CLI for TOTP-on-create).
+
 ## 0.2.2 - 2026-04-11
 
 ### Added

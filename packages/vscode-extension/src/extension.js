@@ -150,6 +150,53 @@ async function discoverVaultTreeData(context) {
 }
 
 /**
+ * Sync menu `when` clauses (unlock/lock vs create vault) with vault manifest state.
+ * @param {Awaited<ReturnType<typeof discoverVaultTreeData>>} data
+ * @returns {void}
+ */
+function syncVaultUiContext(data) {
+  const st = data.status;
+  const initialized = !!(st && st.initialized);
+  void vscode.commands.executeCommand("setContext", "vault:initialized", initialized);
+  void vscode.commands.executeCommand("setContext", "vault:notInitialized", !initialized);
+}
+
+/**
+ * Options for @vault/core save when stdin is not a TTY (VS Code prompts).
+ * First-time init skips TOTP (CLI supports TOTP); otherwise TOTP unlock uses existing manifest.
+ * @param {boolean} vaultInitialized
+ * @returns {object}
+ */
+function buildVaultSaveOptions(vaultInitialized) {
+  return {
+    silent: true,
+    ...(!vaultInitialized ? { noTotp: true } : {}),
+    promptSecret: async (promptText) => {
+      const isPassword = /passphrase|password/i.test(promptText);
+      const value = await vscode.window.showInputBox({
+        prompt: promptText,
+        password: isPassword,
+        ignoreFocusOut: true,
+      });
+      if (value === undefined) {
+        throw new Error("Cancelled");
+      }
+      return value;
+    },
+    promptLine: async (promptText) => {
+      const value = await vscode.window.showInputBox({
+        prompt: promptText,
+        ignoreFocusOut: true,
+      });
+      if (value === undefined) {
+        throw new Error("Cancelled");
+      }
+      return value;
+    },
+  };
+}
+
+/**
  * @param {vscode.ExtensionContext} context
  */
 function activate(context) {
@@ -165,9 +212,13 @@ function activate(context) {
     vscode.commands.registerCommand("vault.loadEntry", (item) => loadEntry(context, output, item)),
     vscode.commands.registerCommand("vault.saveActiveFile", () => saveActiveFile(context, output)),
     vscode.commands.registerCommand("vault.encryptFile", (item) => encryptFile(context, output, item)),
+    vscode.commands.registerCommand("vault.createVault", () => encryptFile(context, output, undefined)),
     vscode.commands.registerCommand("vault.openEnvFile", (item) => openEnvFile(item)),
     vscode.commands.registerCommand("vault.deleteEntry", (item) => deleteEntry(context, output, item))
   );
+
+  void vscode.commands.executeCommand("setContext", "vault:initialized", false);
+  void vscode.commands.executeCommand("setContext", "vault:notInitialized", true);
 
   vscode.workspace.onDidChangeConfiguration((e) => {
     if (e.affectsConfiguration("vault.path")) {
@@ -240,7 +291,9 @@ class VaultTreeProvider {
 
     const data = this._data;
     if (!element) {
-      return this.getRootChildren(data);
+      const roots = this.getRootChildren(data);
+      syncVaultUiContext(data);
+      return roots;
     }
     if (element.kind === "section" && element.sectionId === "workspace") {
       return this.getWorkspaceEnvChildren(data);
@@ -268,10 +321,20 @@ class VaultTreeProvider {
     }
 
     const st = data.status;
-    const statusText = st
-      ? `status: ${st.initialized ? (st.unlocked ? "unlocked" : "locked") : "not initialized"}`
-      : "status: unknown";
-    items.push(VaultTreeItem.statusRow(statusText, data.fetchError ? String(data.fetchError.message) : statusText));
+    if (st && !st.initialized) {
+      items.push(VaultTreeItem.statusUninitialized(data.vaultDir));
+      items.push(VaultTreeItem.createVaultHint());
+    } else {
+      const statusText = st
+        ? `status: ${st.unlocked ? "unlocked" : "locked"}`
+        : "status: unknown";
+      const tip = data.fetchError
+        ? String(data.fetchError.message)
+        : st
+          ? `Vault at ${data.vaultDir}. ${st.unlocked ? "Session active." : "Locked — use Unlock or load/decrypt."}`
+          : statusText;
+      items.push(VaultTreeItem.statusRow(statusText, tip));
+    }
 
     items.push(
       new VaultTreeItem({
@@ -337,7 +400,12 @@ class VaultTreeProvider {
   getVaultEntryChildren(data) {
     const st = data.status;
     if (!st || !st.initialized) {
-      return [VaultTreeItem.message("Vault not initialized", "Create or open a vault (e.g. CLI vault save) first.")];
+      return [
+        VaultTreeItem.message(
+          "No vault yet",
+          'Use the toolbar "Create vault", click "Create vault (encrypt first file…)" above, or run vault save in a terminal.'
+        ),
+      ];
     }
     if (data.entries.length === 0) {
       return [VaultTreeItem.message("No entries", "Save a plaintext env file into the vault to create an entry.")];
@@ -392,13 +460,18 @@ class VaultTreeItem extends vscode.TreeItem {
     if (opts.tooltip) {
       this.tooltip = opts.tooltip;
     }
-    if (opts.envUri) {
+    if (opts.command) {
+      this.command = opts.command;
+    } else if (opts.envUri) {
       this.resourceUri = opts.envUri;
       this.command = {
         command: "vault.openEnvFile",
         title: "Open file",
         arguments: [this],
       };
+    }
+    if (opts.iconId) {
+      this.iconPath = new vscode.ThemeIcon(opts.iconId);
     }
     if (opts.kind === "envFile") {
       this.iconPath = new vscode.ThemeIcon("unlock");
@@ -433,6 +506,53 @@ class VaultTreeItem extends vscode.TreeItem {
       label,
       contextValue: "status",
       tooltip,
+    });
+  }
+
+  /**
+   * @param {string} vaultDir
+   * @returns {VaultTreeItem}
+   */
+  static statusUninitialized(vaultDir) {
+    const manifestPath = path.join(vaultDir, "vault.json");
+    return new VaultTreeItem({
+      kind: "status",
+      label: "status: not initialized",
+      description: "create vault →",
+      contextValue: "vaultUninit",
+      iconId: "info",
+      tooltip: [
+        "No vault manifest yet — encrypting a file creates the vault and vault.json.",
+        "",
+        `Expected manifest: ${manifestPath}`,
+        "",
+        "Click this row or use the toolbar “Create vault”, or encrypt a file under “Workspace env files”.",
+        "First-time setup from the editor uses a passphrase only (use the CLI if you need TOTP on create).",
+      ].join("\n"),
+      command: {
+        command: "vault.createVault",
+        title: "Create vault",
+        arguments: [],
+      },
+    });
+  }
+
+  /**
+   * @returns {VaultTreeItem}
+   */
+  static createVaultHint() {
+    return new VaultTreeItem({
+      kind: "message",
+      label: "Create vault (encrypt first file…)",
+      contextValue: "vaultOnboarding",
+      iconId: "add",
+      tooltip:
+        "Opens the file picker to encrypt a file into the vault — this creates vault.json and your passphrase-backed vault.",
+      command: {
+        command: "vault.createVault",
+        title: "Create vault",
+        arguments: [],
+      },
     });
   }
 
@@ -683,21 +803,32 @@ async function encryptFile(context, output, item) {
     const FILE_EXT = vaultCore.constants.FILE_EXT;
     const uris = await findWorkspaceEnvUris(context, FILE_EXT);
     if (uris.length === 0) {
-      vscode.window.showWarningMessage("No workspace .env* files found.");
-      return;
+      const dlg = await vscode.window.showOpenDialog({
+        canSelectMany: false,
+        openLabel: "Encrypt into vault",
+        filters: {
+          "Env and text": ["env", "txt"],
+          "All files": ["*"],
+        },
+      });
+      if (!dlg || !dlg[0]) {
+        return;
+      }
+      fsPath = dlg[0].fsPath;
+    } else {
+      const picked = await vscode.window.showQuickPick(
+        uris.map((uri) => ({
+          label: vscode.workspace.asRelativePath(uri),
+          description: uri.fsPath,
+          uri,
+        })),
+        { placeHolder: "Pick a file to encrypt into the vault" }
+      );
+      if (!picked) {
+        return;
+      }
+      fsPath = picked.uri.fsPath;
     }
-    const picked = await vscode.window.showQuickPick(
-      uris.map((uri) => ({
-        label: vscode.workspace.asRelativePath(uri),
-        description: uri.fsPath,
-        uri,
-      })),
-      { placeHolder: "Pick a file to encrypt into the vault" }
-    );
-    if (!picked) {
-      return;
-    }
-    fsPath = picked.uri.fsPath;
   }
   await saveFilePathToVault(context, output, fsPath);
 }
@@ -710,16 +841,18 @@ async function encryptFile(context, output, item) {
  */
 async function saveFilePathToVault(context, output, fsPath) {
   const vaultDir = resolveVaultDirPath(context);
+  const ctx = makeCtx(context);
+  const stBefore = await ctx.getVaultStatus(vaultDir);
   const base = path.basename(fsPath).replace(/[^a-zA-Z0-9._-]+/g, "-") || "env";
   const entryName =
     (await vscode.window.showInputBox({
       prompt: "Entry name in vault (encrypt)",
       value: base,
     })) || base;
-  const ctx = makeCtx(context);
+  const saveOptsBase = buildVaultSaveOptions(stBefore.initialized);
   try {
     await ctx.saveFileToVault(vaultDir, fsPath, entryName, {
-      silent: true,
+      ...saveOptsBase,
       force: false,
       remove: false,
     });
@@ -738,8 +871,9 @@ async function saveFilePathToVault(context, output, fsPath) {
         return;
       }
       try {
+        const stNow = await ctx.getVaultStatus(vaultDir);
         await ctx.saveFileToVault(vaultDir, fsPath, entryName, {
-          silent: true,
+          ...buildVaultSaveOptions(stNow.initialized),
           force: true,
           remove: false,
         });
